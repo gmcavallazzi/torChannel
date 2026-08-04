@@ -63,12 +63,31 @@ URL_TARBALL = f"{BASE_MKM}/chandata.tar.gz"
 MKM_METHOD = "Kim, Moin & Moser (1987), J. Fluid Mech. 177, 133-166"
 
 # Vreman & Kuerten's Re_tau=180 comparison databases. Same box as MKM chan180
-# (4pi x 2 x 4pi/3) but far better resolved, and available in BOTH spectral and
-# second-order finite-difference form -- which makes them the right reference for
-# separating "under-resolved" from "FD differs from spectral".
+# (4pi x 2 x 4pi/3) but far better resolved, and available in both spectral and
+# finite-difference form -- two independent codes on one case, which bounds how
+# well two CORRECT DNS of this flow can agree (they quote < 0.2% on the mean,
+# < 1% on the rms).
+#
+# THE "2" IS A CASE INDEX, NOT AN ORDER, and their FD is NOT a second-order code.
+# Table I of the paper: "FD a staggered finite difference method (fourth-order in
+# streamwise and spanwise, second-order in normal direction)". FD1 and FD2 are the
+# same code on 256x128x128 and 512x256x256. So FD2 is fourth-order in exactly the
+# two directions torChannel discretises to second order, and comparing against it
+# does NOT separate "under-resolved" from "second-order FD differs from spectral"
+# -- it cannot, because no second-order wall-parallel scheme appears in the paper.
+#
+# Time integration, for the record, since it is NOT a differentiator: their FD is
+# fully explicit three-stage RK, second-order accurate, projection inside each
+# stage; their spectral code is a hybrid explicit/implicit three-stage RK, also
+# second-order. Both match torChannel's IMEX in formal temporal order, and their
+# FD2 step (5e-4 H/u_tau) matches ours (4.8e-4).
+#
+# Two things that DO differ: they force with a constant PRESSURE GRADIENT (MKM
+# used constant volume flow, torChannel constant bulk velocity), and they average
+# over T = 200 H/u_tau -- roughly 10x longer than our windows.
 VREMAN = {
-    "vreman180_s2":  ("Chan180_S2",  "Vreman & Kuerten, spectral 384x193x192"),
-    "vreman180_fd2": ("Chan180_FD2", "Vreman & Kuerten, finite-difference 512x256x256"),
+    "vreman180_s2":  ("Chan180_S2",  "Vreman & Kuerten, spectral (Fourier-Chebyshev) 384x193x192"),
+    "vreman180_fd2": ("Chan180_FD2", "Vreman & Kuerten, finite-difference (4th order x,z; 2nd order y) 512x256x256"),
 }
 
 MKM_CITE = "Moser, Kim & Mansour (1999), Phys. Fluids 11(4), 943-945"

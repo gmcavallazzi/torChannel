@@ -1,4 +1,4 @@
-# Vreman & Kuerten, finite-difference 512x256x256
+# Vreman & Kuerten, finite-difference (4th order x,z; 2nd order y) 512x256x256
 # Vreman & Kuerten, 'Comparison of DNS databases of turbulent
 #   channel flow at Re_tau=180', Phys. Fluids 26, 015102 (2014)
 # Downloaded from http://www.vremanresearch.nl/Chan180_FD2_basic_[uvw].txt

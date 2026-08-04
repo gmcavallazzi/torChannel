@@ -236,7 +236,9 @@ REFERENCE_DATASETS = {
     'mkm590': 'Moser et al. (1999), $Re_\\tau=587$',
     'lm550': 'Lee \\& Moser (2015), $Re_\\tau=543$',
     'vreman180_s2': 'Vreman \\& Kuerten (2014), spectral',
-    'vreman180_fd2': 'Vreman \\& Kuerten (2014), 2nd-order FD',
+    # NOT a second-order code: 4th order in x and z, 2nd only in the wall-normal
+    # direction (their Table I). The "2" is a case index, not an order.
+    'vreman180_fd2': 'Vreman \\& Kuerten (2014), 4th-order FD',
 }
 
 
