@@ -49,6 +49,7 @@ plt.rcParams.update({
     'ytick.labelsize': 9,
     'legend.fontsize': 9,
     'figure.titlesize': 12,
+    'lines.linewidth': 2.2,
     'text.latex.preamble': r'\usepackage{amsmath}'
 })
 
@@ -310,7 +311,7 @@ def _xmax(z_plus, ref=None):
 def plot_mean_velocity(z_c, U_mean, u_tau, nu, ax_outer, ax_inner, ref=None):
     """Plot mean velocity profile in outer and inner coordinates."""
     # Outer coordinates: U vs z
-    ax_outer.plot(U_mean, z_c, 'k-', linewidth=1.5)
+    ax_outer.plot(U_mean, z_c, 'k-', linewidth=2.2)
     ax_outer.set_xlabel(r'$U$')
     ax_outer.set_ylabel(r'$z$')
     ax_outer.grid(True, alpha=0.3)
@@ -322,17 +323,17 @@ def plot_mean_velocity(z_c, U_mean, u_tau, nu, ax_outer, ax_inner, ref=None):
     # Asymptotes: viscous sublayer U+ = z+ and the log law with the standard
     # kappa = 0.41, B = 5.2. Drawn first so the data sits on top.
     zp_line = np.logspace(np.log10(0.5), np.log10(max(z_plus.max(), 1.0)), 100)
-    ax_inner.semilogx(zp_line, zp_line, ':', color='0.55', linewidth=1.0,
+    ax_inner.semilogx(zp_line, zp_line, ':', color='0.55', linewidth=1.2,
                       label=r'$U^+=z^+$')
     ax_inner.semilogx(zp_line, np.log(zp_line) / 0.41 + 5.2, '--', color='0.55',
-                      linewidth=1.0, label=r'$\frac{1}{0.41}\ln z^+ + 5.2$')
+                      linewidth=1.2, label=r'$\frac{1}{0.41}\ln z^+ + 5.2$')
 
     if ref is not None:
         ax_inner.semilogx(ref['z_plus'], ref['U_plus'], 'o', color='tab:red',
-                          markersize=3, markerfacecolor='none', markevery=2,
+                          markersize=5, markerfacecolor='none', markeredgewidth=1.1, markevery=2,
                           linewidth=0, label=ref['label'])
 
-    ax_inner.semilogx(z_plus, U_plus, 'k-', linewidth=1.5, label='torChannel')
+    ax_inner.semilogx(z_plus, U_plus, 'k-', linewidth=2.2, label='torChannel')
     ax_inner.set_xlabel(r'$z^+$')
     ax_inner.set_ylabel(r'$U^+$')
     ax_inner.set_xlim([0.5, _xmax(z_plus, ref)])
@@ -355,19 +356,19 @@ def plot_reynolds_stresses_normal(z_c, uu, vv, ww, u_tau, nu, ax, ref=None):
     z_plus = compute_wall_coordinates(z_c, u_tau, nu)
 
     rms = lambda q: np.sqrt(np.maximum(q, 0.0)) / u_tau
-    ax.plot(z_plus, rms(uu), 'r-', linewidth=1.5, label=r"$u'_{\mathrm{rms}}/u_\tau$")
-    ax.plot(z_plus, rms(vv), 'g-', linewidth=1.5, label=r"$v'_{\mathrm{rms}}/u_\tau$")
-    ax.plot(z_plus, rms(ww), 'b-', linewidth=1.5, label=r"$w'_{\mathrm{rms}}/u_\tau$")
+    ax.plot(z_plus, rms(uu), 'r-', linewidth=2.2, label=r"$u'_{\mathrm{rms}}/u_\tau$")
+    ax.plot(z_plus, rms(vv), 'g-', linewidth=2.2, label=r"$v'_{\mathrm{rms}}/u_\tau$")
+    ax.plot(z_plus, rms(ww), 'b-', linewidth=2.2, label=r"$w'_{\mathrm{rms}}/u_\tau$")
 
     if ref is not None:
         # The reference ships variances (<q'q'>/u_tau^2), so take the root here
         # too rather than plotting two different quantities on one axis.
         for key, colour in (('uu_plus', 'r'), ('vv_plus', 'g'), ('ww_plus', 'b')):
             ax.plot(ref['z_plus'], np.sqrt(np.maximum(ref[key], 0.0)), 'o',
-                    color=colour, markersize=3, markerfacecolor='none',
-                    markevery=2, linewidth=0)
+                    color=colour, markersize=5, markerfacecolor='none',
+                    markeredgewidth=1.1, markevery=2, linewidth=0)
         # One legend entry for all three reference series.
-        ax.plot([], [], 'o', color='0.35', markersize=3, markerfacecolor='none',
+        ax.plot([], [], 'o', color='0.35', markersize=5, markerfacecolor='none',
                 linewidth=0, label=ref['label'])
 
     ax.set_xlabel(r'$z^+$')
@@ -394,9 +395,9 @@ def plot_shear_vorticity(z_c, uw, dUdz, u_tau, nu, ax_uw, ax_omega, ref=None,
     # Shear stress: -<u'w'> / u_tau^2
     if ref is not None:
         ax_uw.plot(ref['z_plus'], -ref['uw_plus'], 'o', color='tab:red',
-                   markersize=3, markerfacecolor='none', markevery=2,
+                   markersize=5, markerfacecolor='none', markeredgewidth=1.1, markevery=2,
                    linewidth=0, label=ref['label'])
-    ax_uw.plot(z_plus, -uw / u_tau**2, 'k-', linewidth=1.5, label='torChannel')
+    ax_uw.plot(z_plus, -uw / u_tau**2, 'k-', linewidth=2.2, label='torChannel')
     ax_uw.set_xlabel(r'$z^+$')
     ax_uw.set_ylabel(r"$-\langle u'w' \rangle^+$")
     hi = max(_xmax(z_plus, ref), (delta * u_tau / nu) if delta else 0.0)
@@ -408,7 +409,7 @@ def plot_shear_vorticity(z_c, uw, dUdz, u_tau, nu, ax_uw, ax_omega, ref=None,
     # Mean vorticity: omega_y ≈ dU/dz (since dW/dx = 0 statistically)
     # Inner scaling: omega_y * nu / u_tau^2
     omega_y_plus = dUdz * nu / u_tau**2
-    ax_omega.plot(z_plus_g, omega_y_plus, 'k-', linewidth=1.5)
+    ax_omega.plot(z_plus_g, omega_y_plus, 'k-', linewidth=2.2)
     ax_omega.set_xlabel(r'$z^+$')
     ax_omega.set_ylabel(r'$\mathrm{d}U/\mathrm{d}z^+$')
     # Same range as the shear panel it shares a figure with.
@@ -445,9 +446,9 @@ def plot_total_stress_decomposition(z_c, uw, dUdz, u_tau, nu, ax, delta=None,
     total_stress_plus = reynolds_stress_plus + viscous_stress_plus
 
     # Plot components with smaller linewidth
-    ax.plot(z_plus, reynolds_stress_plus, color='orange', linewidth=1.2,
+    ax.plot(z_plus, reynolds_stress_plus, color='orange', linewidth=1.8,
             label=r"$-\langle u'w' \rangle^+$ (Reynolds)")
-    ax.plot(z_plus, viscous_stress_plus, color='teal', linewidth=1.2,
+    ax.plot(z_plus, viscous_stress_plus, color='teal', linewidth=1.8,
             label=r'$\nu \, \mathrm{d}U/\mathrm{d}z^+$ (Viscous)')
 
     # Exact total stress: 1 - z/delta, a straight line from (0, 1) to
@@ -471,10 +472,10 @@ def plot_total_stress_decomposition(z_c, uw, dUdz, u_tau, nu, ax, delta=None,
     # itself.
     zp_hi = max(float(z_plus.max()), delta_plus)
     ax.plot([0.0, zp_hi], [1.0, 1.0 - zp_hi / delta_plus], '--', color='0.45',
-            linewidth=1.2, label=r'$1 - z/\delta$ (exact)')
+            linewidth=1.8, label=r'$1 - z/\delta$ (exact)')
 
     # Plot total stress with thicker line
-    ax.plot(z_plus, total_stress_plus, 'k-', linewidth=2.5,
+    ax.plot(z_plus, total_stress_plus, 'k-', linewidth=3.0,
             label=r'Total stress')
 
     # Quantify the departure, away from the top boundary where the one-sided
@@ -559,7 +560,7 @@ def plot_2d_spectra_wavelength(kx, ky, premult_uu, premult_vv, premult_ww, premu
         
         # Plot tiny triangle with black edge for visibility
         ax.plot(x_peak, y_peak, marker, color='white', markeredgecolor='black', 
-                markeredgewidth=0.5, markersize=6, zorder=10)
+                markeredgewidth=0.5, markersize=8, zorder=10)
 
     # Plot u'u' premultiplied spectrum
     levels_uu = get_levels(premult_uu)
@@ -1082,8 +1083,8 @@ def main():
             S_w = www / np.maximum(ww_mean, 1e-300) ** 1.5
         fig6 = plt.figure(figsize=(6, 6))
         ax6 = fig6.add_subplot(111)
-        ax6.plot(S_u, z_c, 'k-', lw=1.5, label=r'$S_u$')
-        ax6.plot(S_w, z_c, 'C3-', lw=1.5, label=r'$S_w$')
+        ax6.plot(S_u, z_c, 'k-', lw=2.2, label=r'$S_u$')
+        ax6.plot(S_w, z_c, 'C3-', lw=2.2, label=r'$S_w$')
         ax6.axvline(0, color='gray', lw=0.8)
         if canopy_h is not None:
             ax6.axhline(canopy_h, color='gray', linestyle='--', lw=1, alpha=0.8)
@@ -1102,7 +1103,7 @@ def main():
         f_density = -fx_prof / (A_xy * data['dz_f'])   # drag force density (+ = opposing flow)
         fig7 = plt.figure(figsize=(6, 6))
         ax7 = fig7.add_subplot(111)
-        ax7.plot(f_density, z_c, 'k-', lw=1.5)
+        ax7.plot(f_density, z_c, 'k-', lw=2.2)
         if canopy_h is not None:
             ax7.axhline(canopy_h, color='gray', linestyle='--', lw=1, alpha=0.8)
             ax7.set_ylim(0, 1.6 * canopy_h)
