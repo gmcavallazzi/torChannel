@@ -116,14 +116,26 @@ def main(argv=None):
         err = np.abs(ref - z_f).max()
         print(f"  grid check vs torChannel gamma={a.gamma}: max|dz_f| = {err:.3e}")
 
+    # velstats carries no wall-parallel dimensions, so take them from the run's
+    # own geometry.out rather than assuming a grid -- otherwise a refined run is
+    # silently labelled with the coarse one's nx, ny.
+    geom = os.path.join(a.data_dir, "geometry.out")
+    if os.path.exists(geom):
+        nx, ny, nz_geom = (int(t) for t in open(geom).read().split()[:3])
+        if nz_geom != nz:
+            sys.exit(f"geometry.out nz={nz_geom} but velstats has {nz} rows")
+    else:
+        nx = ny = 0
+        print(f"  WARNING: no geometry.out in {a.data_dir}; nx, ny recorded as 0")
+
     u_tau = np.sqrt(a.nu * 0.5 * (U_mean[0] / z[0] + U_mean[-1] / (Lz - z[-1])))
-    print(f"  {n} snapshots, nz = {nz}, Lz = {Lz:.6f}")
+    print(f"  {n} snapshots, {nx} x {ny} x {nz}, Lz = {Lz:.6f}")
     print(f"  u_tau = {u_tau:.6f}, Re_tau = {u_tau * (Lz / 2) / a.nu:.2f}")
     corr = 100.0 * (np.sqrt(uu_mean.max() / u2.mean(axis=0).max()) - 1.0)
     print(f"  plane-mean-variance correction: {corr:+.3f}% on peak u'_rms")
 
     np.savez(a.out,
-             z_c=z, dz_f=dz_f, z_f=z_f, nx=192, ny=192, nz=nz,
+             z_c=z, dz_f=dz_f, z_f=z_f, nx=nx, ny=ny, nz=nz,
              U_mean=U_mean, V_mean=V_mean, W_mean=W_mean,
              uu_mean=uu_mean, vv_mean=vv_mean, ww_mean=ww_mean, uw_mean=uw_mean,
              n_samples=n, nu=a.nu, Lx=a.Lx, Ly=a.Ly, Lz=Lz, delta=Lz / 2,
