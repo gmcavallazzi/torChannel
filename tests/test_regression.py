@@ -154,6 +154,20 @@ def test_poisson_pins_the_singular_mode():
     assert torch.isfinite(p).all(), "constant source produced non-finite pressure"
 
 
+def test_solver_plots_never_touch_the_display(tmp_path, monkeypatch):
+    """pyplot opens $DISPLAY, and a dead SSH-forwarded one hangs the run for ever."""
+    from torchannel import utils
+
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)     # import now fails
+    z_f, z_c, _, _ = generate_grid(1.6, 8, 1.0)
+    utils.plot_grid(z_f, z_c, str(tmp_path))
+    utils.plot_profile(z_c, z_c, "U", "z", "profile", "p.png", str(tmp_path))
+    u, v, w = torch.rand(10, 11, 10), torch.rand(11, 10, 10), torch.rand(11, 11, 9)
+    utils.save_flow_slices(u, v, w, z_c, 1.0, 1.0, str(tmp_path), "t")
+    assert (tmp_path / "grid.png").stat().st_size > 0
+    assert (tmp_path / "p.png").stat().st_size > 0
+
+
 def test_divergence_of_uniform_flow_is_zero():
     nx, ny, nz, Lz = 8, 8, 16, 1.0
     dx, dy = 1.0 / nx, 1.0 / ny

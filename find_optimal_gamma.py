@@ -6,6 +6,8 @@ Searches for gamma value that minimizes spacing jump at transition.
 
 import torch
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')  # files only, never a display
 import matplotlib.pyplot as plt
 from utils import generate_hybrid_grid
 

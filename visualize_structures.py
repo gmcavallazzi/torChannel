@@ -5,6 +5,8 @@ Visualizes vortex structures around immersed obstacles using isosurfaces
 """
 
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')  # files only, never a display
 import matplotlib.pyplot as plt
 from matplotlib import rc
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection

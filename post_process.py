@@ -1,4 +1,6 @@
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')  # files only, never a display
 import matplotlib.pyplot as plt
 from matplotlib import rc
 from matplotlib.patches import Circle

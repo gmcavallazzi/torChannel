@@ -253,32 +253,35 @@ def save_grid_csv(z_f, z_c, dz_f, dz_c, nz, results_folder):
         for i in range(max_len):
             writer.writerow([z_f_np[i], z_c_np[i], dz_f_np[i], dz_c_np[i]])
 
+def _save_line_plot(filepath, curves, xlabel, ylabel, title):
+    """Write a simple line plot to a file.
+
+    Uses Figure directly, not pyplot: pyplot connects to the display when $DISPLAY is
+    set, and a stale SSH-forwarded one hangs the run at startup without a message.
+    """
+    from matplotlib.figure import Figure
+    fig = Figure()
+    ax = fig.subplots()
+    for x, y, style, label in curves:
+        ax.plot(x, y, style, label=label)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    if len(curves) > 1:
+        ax.legend()
+    ax.grid()
+    fig.savefig(filepath)
+
 def plot_grid(z_f, z_c, results_folder):
-    import numpy as np
-    import matplotlib.pyplot as plt
-    plt.figure()
-    # Convert to CPU for plotting
-    plt.plot(np.arange(len(z_f)), z_f.cpu().numpy(), 'o-', label='z_f (faces)')
-    plt.plot(np.arange(len(z_c)), z_c.cpu().numpy(), 'x-', label='z_c (centers)')
-    plt.xlabel('Index')
-    plt.ylabel('z')
-    plt.title('Grid points in z')
-    plt.legend()
-    plt.grid()
-    plt.savefig(os.path.join(results_folder, 'grid.png'))
-    plt.close()
+    _save_line_plot(os.path.join(results_folder, 'grid.png'),
+                    [(range(len(z_f)), z_f.cpu().numpy(), 'o-', 'z_f (faces)'),
+                     (range(len(z_c)), z_c.cpu().numpy(), 'x-', 'z_c (centers)')],
+                    'Index', 'z', 'Grid points in z')
 
 def plot_profile(data, coord, data_label, coord_label, title, filename, results_folder):
-    import matplotlib.pyplot as plt
-    plt.figure()
-    plt.plot(data.cpu().numpy(), coord.cpu().numpy())
-    plt.xlabel(data_label)
-    plt.ylabel(coord_label)
-    plt.title(title)
-    plt.grid()
-    filepath = os.path.join(results_folder, filename)
-    plt.savefig(filepath)
-    plt.close()
+    _save_line_plot(os.path.join(results_folder, filename),
+                    [(data.cpu().numpy(), coord.cpu().numpy(), '-', None)],
+                    data_label, coord_label, title)
 
 def print_poisson_matrix(A, nx, ny, nz, results_folder):
     import numpy as np
@@ -431,7 +434,7 @@ def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     Silent - no print output.
     """
     import numpy as np
-    import matplotlib.pyplot as plt
+    from matplotlib.figure import Figure      # not pyplot, see _save_line_plot
     nx, ny, nz = u.shape[0]-2, u.shape[1]-2, w.shape[2]
     
     # Mid-plane indices
@@ -467,51 +470,51 @@ def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     y_plot = torch.linspace(0, Ly, ny).cpu().numpy()
     
     # Create figure with 3x3 subplots
-    fig, axes = plt.subplots(3, 3, figsize=(15, 12))
+    fig = Figure(figsize=(15, 12))
+    axes = fig.subplots(3, 3)
     
     # XY slices (row 0)
     cf = axes[0, 0].contourf(x_plot_u, y_plot, u_xy, levels=20, cmap='RdBu_r')
     axes[0, 0].set_title(f'u (XY, z={z_mid:.3f})')
-    plt.colorbar(cf, ax=axes[0, 0])
+    fig.colorbar(cf, ax=axes[0, 0])
     
     cf = axes[0, 1].contourf(x_plot_v, y_plot, v_xy, levels=20, cmap='RdBu_r')
     axes[0, 1].set_title(f'v (XY, z={z_mid:.3f})')
-    plt.colorbar(cf, ax=axes[0, 1])
+    fig.colorbar(cf, ax=axes[0, 1])
     
     cf = axes[0, 2].contourf(x_plot_v, y_plot, w_xy, levels=20, cmap='RdBu_r')
     axes[0, 2].set_title(f'w (XY, z={z_mid:.3f})')
-    plt.colorbar(cf, ax=axes[0, 2])
+    fig.colorbar(cf, ax=axes[0, 2])
     
     # XZ slices (row 1)
     cf = axes[1, 0].contourf(x_plot_u, z_plot_u, u_xz, levels=20, cmap='RdBu_r')
     axes[1, 0].set_title(f'u (XZ, y={y_mid:.3f})')
-    plt.colorbar(cf, ax=axes[1, 0])
+    fig.colorbar(cf, ax=axes[1, 0])
     
     cf = axes[1, 1].contourf(x_plot_v, z_plot_u, v_xz, levels=20, cmap='RdBu_r')
     axes[1, 1].set_title(f'v (XZ, y={y_mid:.3f})')
-    plt.colorbar(cf, ax=axes[1, 1])
+    fig.colorbar(cf, ax=axes[1, 1])
     
     cf = axes[1, 2].contourf(x_plot_v, z_plot_w, w_xz, levels=20, cmap='RdBu_r')
     axes[1, 2].set_title(f'w (XZ, y={y_mid:.3f})')
-    plt.colorbar(cf, ax=axes[1, 2])
+    fig.colorbar(cf, ax=axes[1, 2])
     
     # YZ slices (row 2)
     cf = axes[2, 0].contourf(y_plot, z_plot_u, u_yz, levels=20, cmap='RdBu_r')
     axes[2, 0].set_title(f'u (YZ, x={x_mid:.3f})')
-    plt.colorbar(cf, ax=axes[2, 0])
+    fig.colorbar(cf, ax=axes[2, 0])
     
     cf = axes[2, 1].contourf(y_plot, z_plot_u, v_yz, levels=20, cmap='RdBu_r')
     axes[2, 1].set_title(f'v (YZ, x={x_mid:.3f})')
-    plt.colorbar(cf, ax=axes[2, 1])
+    fig.colorbar(cf, ax=axes[2, 1])
     
     cf = axes[2, 2].contourf(y_plot, z_plot_w, w_yz, levels=20, cmap='RdBu_r')
     axes[2, 2].set_title(f'w (YZ, x={x_mid:.3f})')
-    plt.colorbar(cf, ax=axes[2, 2])
+    fig.colorbar(cf, ax=axes[2, 2])
     
-    plt.tight_layout()
+    fig.tight_layout()
     filepath = os.path.join(results_folder, f'flow_slices_{step_name}.png')
-    plt.savefig(filepath, dpi=100)
-    plt.close()
+    fig.savefig(filepath, dpi=100)
 
 def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, results_folder, filename='fields.npz'):
     """

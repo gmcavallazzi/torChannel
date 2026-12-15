@@ -33,6 +33,8 @@ import sys
 import os
 import argparse
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')  # files only, never a display
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 import yaml
