@@ -583,35 +583,24 @@ def solve_implicit_diffusion_w(w: torch.Tensor, dt: float, nx: int, ny: int, nz:
     b = coeff_center.clone()
     c = coeff_upper.clone()
 
-    # Bottom boundary (k=0): w[0] = 0 (impermeability at z=0, Dirichlet BC)
-    # Since w[0]=0, there's no coupling to point below
+    # Dirichlet walls: w[0] and w[nz] are known, so their coupling moves to the RHS
+    # (see below). They are zero unless wall blowing/suction is imposed.
     a[0] = 0.0
-    # b[0] and c[0] remain unchanged
-
-    # Top boundary (k=nz-2, last interior point): w[nz] = 0 (impermeability at z=Lz, Dirichlet BC)
-    # Since w[nz]=0, there's no coupling to point above
     c[n_interior-1] = 0.0
-    # a[n_interior-1] and b[n_interior-1] remain unchanged
 
     # RHS: w at current time step
-    d = w[1:nx+1, 1:ny+1, 1:nz].clone()
+    W = w[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+1), faces 0..nz (walls at 0, nz)
+    d = W[:, :, 1:nz].clone()
+    d[:, :, 0] -= coeff_lower[0] * W[:, :, 0]
+    d[:, :, n_interior-1] -= coeff_upper[n_interior-1] * W[:, :, nz]
 
     # Add explicit diffusion term for Crank-Nicolson: (1-theta)*dt*nu*d²w/dz²
     if theta < 1.0:
         beta = (1.0 - theta) * dt * nu
-        W = w[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+1), faces 0..nz (walls at 0, nz)
-        ni = n_interior
-
-        # Vectorized d²w/dz² over the interior faces (bit-identical to the old
-        # per-k loop, including its index convention). Middle by slicing; the two
-        # wall-adjacent faces use w=0 at the wall.
-        d2w = torch.empty((nx, ny, ni), dtype=w.dtype, device=w.device)
-        d2w[:, :, 1:ni-1] = ((W[:, :, 2:ni] - W[:, :, 1:ni-1]) / dz_right[1:ni-1]
-                             - (W[:, :, 1:ni-1] - W[:, :, 0:ni-2]) / dz_left[1:ni-1]) / dz_cv[1:ni-1]
-        d2w[:, :, 0] = ((W[:, :, 1] - W[:, :, 0]) / dz_right[0]
-                        - W[:, :, 0] / dz_left[0]) / dz_cv[0]
-        d2w[:, :, ni-1] = (-W[:, :, ni-1] / dz_right[ni-1]
-                           - (W[:, :, ni-1] - W[:, :, ni-2]) / dz_left[ni-1]) / dz_cv[ni-1]
+        # Row i of the system is face i+1: the second difference is centred THERE,
+        # like the implicit half. (It was once centred on face i.)
+        d2w = ((W[:, :, 2:nz+1] - W[:, :, 1:nz]) / dz_right
+               - (W[:, :, 1:nz] - W[:, :, 0:nz-1]) / dz_left) / dz_cv
         d += beta * d2w
 
     # Solve batched tridiagonal system

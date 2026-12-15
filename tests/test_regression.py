@@ -644,3 +644,48 @@ def test_poisson_cpu_gpu_agree():
         nx, ny, nz, dx, dy, dz_c.cuda(), dz_f.cuda(), top_wall_bc_type="neumann"))
 
     assert torch.allclose(p_cpu, p_gpu.cpu(), atol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# Implicit z-diffusion: both Crank-Nicolson halves at the same node
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("component", ["u", "v", "w"])
+def test_crank_nicolson_halves_use_the_same_laplacian(component):
+    """(q_new - q)/dt must equal nu/2 * (L q_new + L q), L built independently.
+
+    The explicit half for w was once evaluated one face too low. Nothing blew up,
+    and the error cancelled between the two walls of a folded closed channel.
+    """
+    from torchannel import operators
+    from torchannel.utils import generate_grid
+
+    nx, ny, nz, nu, dt = 4, 3, 16, 0.05, 0.02
+    z_f, z_c, dz_f, dz_c = generate_grid(2.0, nz, 1.0, stretching_type="bottom")
+    at_faces = component == "w"
+    gen = torch.Generator().manual_seed(0)
+    shape = {"u": (nx + 1, ny + 2, nz + 2), "v": (nx + 2, ny + 1, nz + 2),
+             "w": (nx + 2, ny + 2, nz + 1)}[component]
+    q = torch.rand(shape, generator=gen, dtype=torch.float64)
+
+    if at_faces:                                   # wall values are kept (blowing/suction)
+        node, inner = z_f, slice(1, nz)
+    else:                                          # odd ghosts: no-slip at both walls
+        q[:, :, 0], q[:, :, -1] = -q[:, :, 1], -q[:, :, -2]
+        node, inner = z_c, slice(1, nz + 1)
+
+    def lap(f):
+        g = (f[..., 1:] - f[..., :-1]) / (node[1:] - node[:-1])
+        width = dz_c[1:nz] if at_faces else dz_f
+        return (g[..., 1:] - g[..., :-1]) / width
+
+    solve = getattr(operators, f"solve_implicit_diffusion_{component}")
+    new = solve(q.clone(), dt, nx, ny, nz, dz_c, dz_f, nu)
+    if not at_faces:
+        new[:, :, 0], new[:, :, -1] = -new[:, :, 1], -new[:, :, -2]
+
+    x = slice(1, nx + 1) if component != "v" else slice(1, nx + 1)
+    y = slice(1, ny + 1)
+    lhs = ((new - q) / dt)[x, y, inner]
+    rhs = 0.5 * nu * (lap(new) + lap(q))[x, y]
+    assert torch.allclose(lhs, rhs, rtol=0, atol=1e-10 * float(rhs.abs().max()))
