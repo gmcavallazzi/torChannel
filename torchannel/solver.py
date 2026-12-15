@@ -389,6 +389,13 @@ class ChannelFlow:
 
 
         self.solver_type = config.get('solver', {}).get('type', 'fft')
+        # How the FFT solver treats z. 'thomas' is the reference. 'diagonal' runs in
+        # the precision of the fields, also under 'mixed': it has no ill-conditioned
+        # sweep to protect, and float32 is what makes it fast.
+        self.poisson_method = config.get('solver', {}).get('poisson', 'thomas')
+        if self.solver_type == 'fft' and self.poisson_method == 'diagonal':
+            self.dtype_poisson = self.dtype
+            print(f"Pressure solve: diagonal, {self.dtype_poisson}", flush=True)
 
         # Incremental pressure correction (default) vs Chorin's non-incremental
         # projection. Incremental carries grad(p^n) in the momentum step and
@@ -427,7 +434,9 @@ class ChannelFlow:
                                                     self.dx, self.dy,
                                                     self.dz_c_c.to(torch.float64),
                                                     self.dz_f_c.to(torch.float64),
-                                                    top_wall_bc_type=self.top_wall_bc_type)
+                                                    top_wall_bc_type=self.top_wall_bc_type,
+                                                    method=self.poisson_method,
+                                                    dtype=self.dtype_poisson)
         else:
             raise ValueError(f"Unknown solver type: {self.solver_type}")
 

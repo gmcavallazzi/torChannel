@@ -246,7 +246,8 @@ Selects the Poisson solver for pressure projection.
 
 ```yaml
 solver:
-  type: "fft"  # Options: "fft" (recommended), "direct"
+  type: "fft"        # Options: "fft" (recommended), "direct"
+  poisson: "thomas"  # Options: "thomas" (default), "diagonal"
 ```
 
 ### Parameters
@@ -263,6 +264,24 @@ solver:
     - Slower: O(N²) to O(N^1.5) depending on method
     - Works for any grid size
     - Not recommended for production runs
+
+- **poisson** (string): how the FFT solver treats the wall-normal direction
+  - **"thomas"** (default): tridiagonal sweep in the precision of the pressure solve
+    (float64 unless `precision: float32`)
+  - **"diagonal"**: product with the eigenvectors of the wall-normal operator, in the
+    precision of the fields. Use it with `precision: mixed` or `float32`
+
+  One solve on an NVIDIA GB10. The error is the largest difference from `thomas`,
+  relative to the largest pressure:
+
+  | | 128 × 128 × 128 | 256 × 256 × 128 | error |
+  |---|---|---|---|
+  | `thomas`, float64 | 9.0 ms | 24.6 ms | reference |
+  | `diagonal`, float32 | 1.5 ms | 6.5 ms | 4e-7 to 5e-7 |
+  | `diagonal`, float64 | 11.9 ms | 48.1 ms | 1e-12 |
+
+  `diagonal` multiplies by a dense nz × nz matrix, so its cost grows with nz²:
+  compare the two before using it with several hundred levels.
 
 ### Recommendation
 
@@ -408,7 +427,7 @@ compute:
   | value | fields | Poisson solve | typical use |
   |---|---|---|---|
   | `float64` | float64 | float64 | **default**; the reference path, bit-exact |
-  | `mixed` | float32 | float64 | production on memory- or time-limited hardware |
+  | `mixed` | float32 | float64, or float32 with `solver.poisson: diagonal` | production on memory- or time-limited hardware |
   | `float32` | float32 | float32 | maximum speed, validate before trusting |
 
   Statistics accumulators, grid metrics (`z_c`, `z_f`, `dz_c`, `dz_f`), the

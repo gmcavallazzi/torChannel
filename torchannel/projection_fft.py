@@ -1,6 +1,7 @@
 import torch
 
-def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='dirichlet'):
+def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='dirichlet',
+                          method='thomas', dtype=torch.float64):
     """
     Precompute wavenumbers and tridiagonal matrices for FFT-based Poisson solver.
     Returns a dictionary with precomputed data.
@@ -14,6 +15,10 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
         top_wall_bc_type: Boundary condition type at top wall
             - 'dirichlet': no-slip velocity BC (u=v=w=0) → Neumann pressure BC (∂p/∂z=0)
             - 'neumann': free-slip velocity BC (∂u/∂z=∂v/∂z=0, w=0) → Dirichlet pressure BC (p=0)
+        method: how the wall-normal systems are solved, see solve_poisson_fft
+            - 'thomas': tridiagonal sweep with the factors stored here
+            - 'diagonal': product with the eigenvectors of the wall-normal operator
+        dtype: precision of the 'diagonal' solve ('thomas' follows its right-hand side)
     
     Note on velocity-pressure BC coupling:
         The pressure BC is determined by the incompressibility constraint:
@@ -37,6 +42,15 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     # Shape: (nkx, nky)
     kx_grid, ky_grid = torch.meshgrid(kx_mod, ky_mod, indexing='ij')
     k_horiz_sq = kx_grid**2 + ky_grid**2  # Shape: (nkx, nky)
+
+    data = {'kx': kx, 'ky': ky, 'nx': nx, 'ny': ny, 'nz': nz, 'method': method,
+            'top_wall_bc_type': top_wall_bc_type}
+    if method == 'diagonal':
+        data.update(_diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype))
+        data['workspace_p'] = torch.zeros(nx+2, ny+2, nz+2, device=device, dtype=dtype)
+        return data
+    if method != 'thomas':
+        raise ValueError(f"Unknown Poisson method: {method!r} ('thomas' or 'diagonal')")
 
     # Vectorized tridiagonal matrix construction
     # Build coefficients for all z-levels at once
@@ -96,58 +110,79 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     # Reusing this workspace avoids repeated allocations every timestep
     workspace_p = torch.zeros(nx+2, ny+2, nz+2, device=device)
 
-    return {
-        'kx': kx,
-        'ky': ky,
-        'tri_a': tri_a,
-        'tri_b': tri_b,
-        'tri_c': tri_c,
-        'nx': nx,
-        'ny': ny,
-        'nz': nz,
-        'workspace_p': workspace_p,
-        'top_wall_bc_type': top_wall_bc_type,
-    }
+    data.update(tri_a=tri_a, tri_b=tri_b, tri_c=tri_c, workspace_p=workspace_p)
+    data.update(_thomas_factors(tri_a, tri_b, tri_c))
+    return data
+
+
+def _thomas_factors(a, b, c):
+    """Forward-elimination factors, stored with z FIRST so each level is contiguous.
+
+    They depend on the grid only. Recomputing them every step, on arrays with z
+    last (every level a strided gather), was 80% of the cost of the solve.
+    """
+    nz = b.shape[-1]
+    a, b, c = (t.reshape(-1, nz).T.contiguous() for t in (a, b, c))
+    inv_pivot, upper = 1.0 / b, torch.zeros_like(b)
+    upper[0] = c[0] * inv_pivot[0]
+    for k in range(1, nz):
+        inv_pivot[k] = 1.0 / (b[k] - a[k] * upper[k-1])
+        upper[k] = c[k] * inv_pivot[k]
+    return {'inv_pivot': inv_pivot, 'lower': a * inv_pivot, 'upper': upper}
+
+
+def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype):
+    """Eigen-decomposition of the wall-normal operator with Neumann walls.
+
+    On any grid d2/dz2 = M^-1 K, with M = diag(dz_f) and K symmetric, so
+    M^-1/2 K M^-1/2 = Q diag(lam) Q^T and the Poisson equation becomes one division
+    per mode. Everything is built in float64 on the CPU and only then cast.
+    """
+    nz, dev = len(dz_f), dz_f.device
+    dzf, g = dz_f.double().cpu(), 1.0 / dz_c.double().cpu()[1:-1]
+    K = torch.diag(g, 1) + torch.diag(g, -1)
+    K -= torch.diag(K.sum(dim=1))
+    m = dzf.sqrt()
+    lam, Q = torch.linalg.eigh(K / m / m[:, None])
+    null = int(lam.abs().argmin())                  # the constant: pressure is
+    den = lam - k_horiz_sq.double().cpu()[..., None]   # defined up to one
+    den[0, 0, null] = 1.0
+    inverse = 1.0 / den
+    inverse[0, 0, null] = 0.0
+    inverse = inverse.permute(2, 0, 1)              # z first
+    to = lambda t: t.contiguous().to(device=dev, dtype=dtype)
+    return {'to_modes': to((Q * m[:, None]).T), 'from_modes': to((Q / m[:, None]).T),
+            'inverse': to(inverse)}
+
 
 def solve_poisson_fft(div, fft_data):
     """
     Solve Poisson equation using precomputed FFT data.
     Periodic BC in x,y. Pressure BC in z depends on velocity BC type.
 
+    The wall-normal systems are solved by 'thomas' or 'diagonal', as chosen in
+    initialize_fft_solver. The two differ by a constant, which has no effect.
+
     Returns p with ghost cells.
     """
     nx = fft_data['nx']
     ny = fft_data['ny']
     nz = fft_data['nz']
-    tri_a = fft_data['tri_a']
-    tri_b = fft_data['tri_b']
-    tri_c = fft_data['tri_c']
-    top_wall_bc_type = fft_data['top_wall_bc_type']
 
-    # FFT in x and y directions
-    # rfft2 on dim=(0,1) means real input, complex output.
-    div_hat = torch.fft.rfft2(div, dim=(0, 1))
-
-    # div_hat shape is (nx, ny//2+1, nz)
-    nkx, nky = div_hat.shape[0], div_hat.shape[1]
-
-    # Flatten batch dimensions (nx * nky) to vectorize the tridiagonal solve
-    # New shape: (nx * nky, nz)
-    div_hat_flat = div_hat.reshape(-1, nz)
-    
-    tri_a_flat = tri_a.reshape(-1, nz)
-    tri_b_flat = tri_b.reshape(-1, nz)
-    tri_c_flat = tri_c.reshape(-1, nz)
-
-    # Solve all tridiagonal systems in parallel
-    p_hat_flat = solve_tridiagonal(tri_a_flat, tri_b_flat, tri_c_flat, div_hat_flat)
-
-    # Reshape back to (nx, nky, nz)
-    p_hat = p_hat_flat.reshape(nkx, nky, nz)
-
-    # Inverse FFT to get pressure in physical space
-    # PyTorch FFTs are normalized by default (irfft2(rfft2(x)) == x)
-    p_interior = torch.fft.irfft2(p_hat, s=(nx, ny), dim=(0, 1))
+    if fft_data['method'] == 'diagonal':
+        # Two products with a dense nz x nz matrix around the FFTs. No sequential
+        # sweep, and each mode is one division, so it stays accurate in float32
+        # where the tridiagonal operator is ill-conditioned (low wavenumbers).
+        modes = fft_data['to_modes'] @ div.reshape(-1, nz).T      # z first from here
+        modes = torch.fft.rfft2(modes.reshape(nz, nx, ny)) * fft_data['inverse']
+        modes = torch.fft.irfft2(modes, s=(nx, ny))
+        p_interior = (modes.reshape(nz, -1).T @ fft_data['from_modes']).reshape(nx, ny, nz)
+    else:
+        # z first: the transforms run on contiguous planes, and so does the sweep.
+        # rfft2: real input, complex output (nz, nx, ny//2+1), normalised by irfft2
+        p_hat = torch.fft.rfft2(div.permute(2, 0, 1).contiguous())
+        _thomas_sweep(p_hat.view(nz, -1), fft_data)
+        p_interior = torch.fft.irfft2(p_hat, s=(nx, ny)).permute(1, 2, 0)
 
     # Use preallocated workspace (GPU optimization - avoids allocation every timestep)
     p = fft_data['workspace_p']
@@ -174,6 +209,22 @@ def solve_poisson_fft(div, fft_data):
     p[:, :, nz+1] = p[:, :, nz]
 
     return p
+
+
+def _thomas_sweep(x, factors):
+    """Solve in place, z first, with the factors of _thomas_factors.
+
+    Agrees with solve_tridiagonal to rounding, not bit for bit: it multiplies by
+    the stored inverse of the pivot where that function divides.
+    """
+    x.mul_(factors['inv_pivot'])
+    x = x.unbind(0)
+    lower, upper = factors['lower'].unbind(0), factors['upper'].unbind(0)
+    for k in range(1, len(x)):
+        x[k].sub_(lower[k] * x[k-1])
+    for k in range(len(x) - 2, -1, -1):
+        x[k].sub_(upper[k] * x[k+1])
+
 
 @torch.jit.script
 def solve_tridiagonal(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,

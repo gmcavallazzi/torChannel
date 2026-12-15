@@ -99,8 +99,9 @@ def _random_solenoidal_setup(nx, ny, nz, Lz, top_bc):
     return dx, dy, dz_f, fft
 
 
+@pytest.mark.parametrize("method", ["thomas", "diagonal"])
 @pytest.mark.parametrize("top_bc", ["dirichlet", "neumann"])
-def test_projection_makes_velocity_divergence_free(top_bc):
+def test_projection_makes_velocity_divergence_free(top_bc, method):
     """The contract the solver actually depends on, for both pressure BCs.
 
     Tested end-to-end (solve_poisson_fft -> project_velocity ->
@@ -116,7 +117,7 @@ def test_projection_makes_velocity_divergence_free(top_bc):
     dx, dy = 2 * np.pi / nx, np.pi / ny
     _, _, dz_f, dz_c = generate_grid(1.6, nz, Lz, stretching_type="bottom")
     fft = initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f,
-                                top_wall_bc_type=top_bc)
+                                top_wall_bc_type=top_bc, method=method)
 
     # An arbitrary, emphatically non-solenoidal field. Ghost cells are set by the
     # solver's own fused BC kernel rather than by hand: each component has a
@@ -144,6 +145,43 @@ def test_projection_makes_velocity_divergence_free(top_bc):
 
     rel = float(div1.abs().max() / div0.abs().max())
     assert rel < 1e-12, f"divergence not removed: relative residual {rel:.3e}"
+
+
+@pytest.mark.parametrize("nx,ny", [(16, 12), (15, 9)])
+def test_poisson_methods_agree(nx, ny):
+    """Stored factors, eigenvectors and the plain tridiagonal solve: one answer."""
+    from torchannel.projection_fft import solve_tridiagonal
+
+    nz = 24
+    _, _, dz_f, dz_c = generate_grid(1.8, nz, 1.0, stretching_type="bottom")
+    torch.manual_seed(3)
+    div = torch.randn(nx, ny, nz)
+    div -= (div * dz_f).mean() / dz_f.mean()          # solvable with Neumann walls
+
+    def solve(**kw):
+        data = initialize_fft_solver(nx, ny, nz, 2.0 / nx, 1.0 / ny, dz_c, dz_f, **kw)
+        p = solve_poisson_fft(div.to(kw.get("dtype", torch.float64)), data)
+        assert p.dtype == kw.get("dtype", torch.float64)
+        p = p[1:-1, 1:-1, 1:-1].double()
+        return data, p - p.mean()
+
+    data, p = solve()
+    rows = [data[k].reshape(-1, nz) for k in ("tri_a", "tri_b", "tri_c")]
+    div_hat = torch.fft.rfft2(div, dim=(0, 1))
+    ref = solve_tridiagonal(*rows, div_hat.reshape(-1, nz)).reshape(div_hat.shape)
+    ref = torch.fft.irfft2(ref, s=(nx, ny), dim=(0, 1))
+    ref -= ref.mean()
+    scale = float(ref.abs().max())
+    assert float((p - ref).abs().max()) < 1e-12 * scale
+    assert float((solve(method="diagonal")[1] - ref).abs().max()) < 1e-11 * scale
+    single = solve(method="diagonal", dtype=torch.float32)[1]
+    assert float((single - ref).abs().max()) < 2e-6 * scale
+
+
+def test_unknown_poisson_method_is_rejected():
+    _, _, dz_f, dz_c = generate_grid(1.6, 8, 1.0)
+    with pytest.raises(ValueError, match="Poisson method"):
+        initialize_fft_solver(8, 8, 8, 0.1, 0.1, dz_c, dz_f, method="multigrid")
 
 
 def test_poisson_pins_the_singular_mode():
