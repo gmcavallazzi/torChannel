@@ -127,6 +127,14 @@ class TurbulenceStats:
         self.W_sum = torch.zeros(nz, device=device, dtype=torch.float64)
 
 
+        # <u'w'> exactly as the solver transports it: at the x-face/z-FACE node of
+        # the discrete d(wu)/dz. Only this one closes the total-stress balance on a
+        # coarse grid; uw_sum, co-located at the cell centre, differs by O(dz^2) near
+        # the wall (0.9% of tau_w at dz+ = 1.1, 0.04% on a DNS grid). It has its own
+        # sample count so that states written before it existed can be resumed.
+        self.uw_face_sum = torch.zeros(nz + 1, device=device, dtype=torch.float64)
+        self.n_face_samples = 0
+
         # Third central moments (skewness) and canopy drag profile accumulators
         self.uuu_sum = torch.zeros(nz, device=device, dtype=torch.float64)
         self.www_sum = torch.zeros(nz, device=device, dtype=torch.float64)
@@ -281,6 +289,15 @@ class TurbulenceStats:
         self.vv_sum += vv
         self.ww_sum += ww
         self.uw_sum += uw
+
+        # About the plane mean of w, which is zero by continuity (blowing/suction
+        # has zero net flux), so no unsteadiness correction is needed here.
+        uz = u[1:self.nx+1, 1:self.ny+1]                            # x-faces, with z ghosts
+        uz = 0.5 * (uz[:, :, :-1] + uz[:, :, 1:])                   # (nx, ny, nz+1)
+        wx = 0.5 * (w_int + w_int.roll(-1, 0))                      # periodic in x
+        wx = wx - wx.mean(dim=(0, 1), keepdim=True)
+        self.uw_face_sum += torch.mean(uz * wx, dim=(0, 1)).to(A)
+        self.n_face_samples += 1
 
         # Plane means and their second moments, for the correction above.
         U64, V64, W64 = U.to(A), V.to(A), W.to(A)
@@ -518,6 +535,9 @@ class TurbulenceStats:
             'Re': 1.0 / self.nu,  # Reynolds number
             'u_tau': u_tau_computed  # Friction velocity from Reynolds stress
         }
+        if self.n_face_samples > 0:
+            stats['uw_face_mean'] = np.asarray((self.uw_face_sum / self.n_face_samples).cpu().numpy())
+            stats['n_face_samples'] = self.n_face_samples
         if self.spectra_z is not None:
             stats['spectra_z'] = np.asarray(self.spectra_z_actual)
         else:
@@ -578,6 +598,8 @@ class TurbulenceStats:
             'Vsq_sum': np.asarray(self.Vsq_sum.detach().cpu().numpy()),
             'Wsq_sum': np.asarray(self.Wsq_sum.detach().cpu().numpy()),
             'UW_sum': np.asarray(self.UW_sum.detach().cpu().numpy()),
+            'uw_face_sum': np.asarray(self.uw_face_sum.detach().cpu().numpy()),
+            'n_face_samples': self.n_face_samples,
             'uuu_sum': np.asarray(self.uuu_sum.detach().cpu().numpy()),
             'www_sum': np.asarray(self.www_sum.detach().cpu().numpy()),
             'fx_profile_sum': np.asarray(self.fx_profile_sum.detach().cpu().numpy()),
@@ -651,6 +673,13 @@ class TurbulenceStats:
             else:
                 print(f"  (old state file: {key} missing, restarting that sum from zero)", flush=True)
 
+        if 'uw_face_sum' in data.files:
+            self.uw_face_sum = torch.tensor(data['uw_face_sum'], device=self.device)
+            self.n_face_samples = int(data['n_face_samples'])
+        elif self.n_samples > 0:
+            print("  (old state file: face-based <u'w'> starts now, with its own sample count)",
+                  flush=True)
+
         # A state file written before the plane-mean correction existed carries
         # stresses about the instantaneous mean. Resuming from it would blend two
         # different definitions -- the restored samples missing the correction,
@@ -682,7 +711,7 @@ def compute_statistics_from_snapshot(field_file, config_file, output_file, overr
         Dictionary of computed statistics
     """
     import yaml
-    from utils import load_flow_fields, compute_u_tau
+    from torchannel.utils import load_flow_fields, compute_u_tau
 
     print("="*80)
     print("Computing statistics from single snapshot")

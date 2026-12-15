@@ -17,7 +17,7 @@ def generate_grid(gamma, nz, Lz, device='cpu', stretching_type='symmetric'):
         nz: Number of cells in z-direction
         Lz: Domain height
         device: Device for tensor allocation
-        stretching_type: 'symmetric' (cluster at both walls) or 'bottom' (cluster at bottom only)
+        stretching_type: 'symmetric' (cluster at both walls) 'bottom' (cluster at bottom only) or 'uniform'
 
     Returns:
         z_f: Face coordinates (nz+1 points)
@@ -34,6 +34,8 @@ def generate_grid(gamma, nz, Lz, device='cpu', stretching_type='symmetric'):
         xi = k / nz
         gamma_tensor = torch.tensor(gamma, device=device)
         z_f = Lz * (1.0 - torch.tanh(gamma * (1.0 - xi)) / torch.tanh(gamma_tensor))
+    elif stretching_type == 'uniform':
+        z_f = Lz * k / nz
     else:  # 'symmetric' (default)
         # Two-sided stretching: cluster near both walls
         # Maps k ∈ [0, nz] → xi ∈ [-1, 1] → z_f ∈ [0, Lz]
@@ -50,6 +52,29 @@ def generate_grid(gamma, nz, Lz, device='cpu', stretching_type='symmetric'):
 
     return z_f, z_c, dz_f, dz_c
 
+def _match_first_spacing(H, n, target):
+    """gamma for which a one-sided tanh grid of n cells over H starts with `target`.
+
+    The first spacing decreases monotonically with gamma, so bisection is safe.
+    """
+    def first_spacing(g):
+        return H * (1.0 - math.tanh(g * (1.0 - 1.0/n)) / math.tanh(g))
+
+    g_lo, g_hi = 1e-3, 20.0
+    if first_spacing(g_lo) < target:
+        raise ValueError(
+            f"Cannot match dz={target:.3e} at the transition: even gamma->0 gives "
+            f"{first_spacing(g_lo):.3e}. The stretched region has more cells than a "
+            f"uniform grid would need.")
+    for _ in range(100):
+        g_mid = 0.5 * (g_lo + g_hi)
+        if first_spacing(g_mid) > target:
+            g_lo = g_mid
+        else:
+            g_hi = g_mid
+    return 0.5 * (g_lo + g_hi)
+
+
 def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, device='cpu'):
     """
     Generate hybrid grid: uniform [0, z_transition] + stretched [z_transition, Lz].
@@ -61,7 +86,8 @@ def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, devi
         nz_stretched: Number of cells in stretched region [z_transition, Lz]
         z_transition: Height of transition (typically canopy height)
         Lz: Total domain height
-        gamma: Stretching parameter for upper region (higher = more clustering at bottom)
+        gamma: Stretching parameter for upper region (higher = more clustering at bottom),
+            or 'auto' to continue the uniform spacing smoothly (recommended)
         device: Device for tensor allocation
 
     Returns:
@@ -77,6 +103,8 @@ def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, devi
     # Region 2: Stretched grid [z_transition, Lz] with one-sided stretching
     # Use one-sided stretching: fine at z=z_transition, coarse at z=Lz
     H_stretched = Lz - z_transition
+    if gamma == 'auto':
+        gamma = _match_first_spacing(H_stretched, nz_stretched, dz_uniform)
     k = torch.linspace(0, nz_stretched, nz_stretched + 1, device=device)
     xi = k / nz_stretched  # ξ ∈ [0, 1]
 
@@ -108,7 +136,8 @@ def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, devi
         print(f"  Relative jump = {discontinuity*100:.2f}%", flush=True)
         print(f"  Consider adjusting gamma (current: {gamma:.3f})", flush=True)
     else:
-        print(f"Hybrid grid C1 continuity check: {discontinuity*100:.3f}% (OK)", flush=True)
+        print(f"Hybrid grid C1 continuity check: {discontinuity*100:.3f}% (OK), "
+              f"gamma = {gamma:.4f}, largest spacing {dz_f.max().item():.4g}", flush=True)
 
     # Validate monotonicity
     if torch.any(dz_f <= 0):
@@ -160,27 +189,9 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
     xi_o = k_o / nz_outer  # xi ∈ [0, 1]
 
     if gamma_outer == 'auto':
-        # Solve for the gamma that makes the first outer spacing equal the
-        # last canopy spacing (C1 continuity). The first spacing
-        # H_outer * (1 - tanh(g*(1-1/nz))/tanh(g)) decreases monotonically
-        # with g, so bisection is safe.
-        target = (z_f_canopy[-1] - z_f_canopy[-2]).item()
-
-        def first_spacing(g):
-            return H_outer * (1.0 - math.tanh(g * (1.0 - 1.0/nz_outer)) / math.tanh(g))
-
-        g_lo, g_hi = 1e-3, 20.0
-        if first_spacing(g_lo) < target:
-            raise ValueError(
-                f"Cannot match dz={target:.3e} at the transition: even gamma_outer→0 "
-                f"gives {first_spacing(g_lo):.3e}. Increase nz_outer or gamma_canopy.")
-        for _ in range(100):
-            g_mid = 0.5 * (g_lo + g_hi)
-            if first_spacing(g_mid) > target:
-                g_lo = g_mid
-            else:
-                g_hi = g_mid
-        gamma_outer = 0.5 * (g_lo + g_hi)
+        # C1 continuity: first outer spacing = last canopy spacing
+        gamma_outer = _match_first_spacing(
+            H_outer, nz_outer, (z_f_canopy[-1] - z_f_canopy[-2]).item())
         print(f"  gamma_outer='auto' resolved to {gamma_outer:.6f}", flush=True)
 
     gamma_o = torch.tensor(gamma_outer, device=device)

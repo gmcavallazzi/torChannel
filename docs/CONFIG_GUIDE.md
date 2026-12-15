@@ -404,6 +404,13 @@ scheme: "FE"
 
 ---
 
+## LES and Obstacles
+
+The `les:` and `obstacles:` sections, and `flow.pressure_gradient`, are described in
+[LES_AND_OBSTACLES.md](LES_AND_OBSTACLES.md).
+
+---
+
 ## Compute Device
 
 Selects CPU or GPU, and the working precision.
@@ -504,6 +511,7 @@ Created in `results_folder/`:
 
 - **fields_init.npz**: Initial flow field
 - **fields.npz**: Latest checkpoint (overwritten every n_save steps)
+- **fields_prev.npz**: The checkpoint before that (only one is kept; same for the statistics states)
 - **fields_final.npz**: Final flow field (at end of simulation)
 - **timeseries.npz**: Time history (appended every n_save steps)
 - **turbulence_stats_state.npz**: Statistics checkpoint (if enabled)

@@ -741,3 +741,31 @@ def test_crank_nicolson_halves_use_the_same_laplacian(component):
     lhs = ((new - q) / dt)[x, y, inner]
     rhs = 0.5 * nu * (lap(new) + lap(q))[x, y]
     assert torch.allclose(lhs, rhs, rtol=0, atol=1e-10 * float(rhs.abs().max()))
+
+
+def test_face_uw_is_the_flux_the_solver_transports():
+    """dz * <d(uw)/dz> from the solver must be the face-to-face difference of it.
+
+    The cell-centred <u'w'> is not that flux, and bends the total-stress line near
+    the wall of a coarse grid.
+    """
+    from torchannel.operators import advection_u
+    from torchannel.solver import apply_bc_all
+
+    nx, ny, nz = 8, 6, 12
+    z_f, z_c, dz_f, dz_c = generate_grid(2.0, nz, 2.0, stretching_type="symmetric")
+    gen = torch.Generator().manual_seed(1)
+    u = torch.rand(nx + 1, ny + 2, nz + 2, generator=gen)
+    v = torch.rand(nx + 2, ny + 1, nz + 2, generator=gen)
+    w = torch.rand(nx + 2, ny + 2, nz + 1, generator=gen)
+    w -= w[1:-1, 1:-1].mean(dim=(0, 1))           # what continuity guarantees
+    apply_bc_all(u, v, w)
+    st = TurbulenceStats(nx, ny, nz, 2.0, 2.0, 2.0, z_c, z_f, dz_c, dz_f,
+                         2.0 / nx, 2.0 / ny, 1e-2, 100.0, device="cpu", spectra_z=[0.5])
+    st.accumulate_statistics(u, v, w, 1.0)
+
+    adv = advection_u(u, v, w, nx, ny, nz, 2.0 / nx, 2.0 / ny, dz_f)
+    total = adv[1:nx + 1, 1:ny + 1, 1:nz + 1].mean(dim=(0, 1)) * dz_f
+    flux = st.uw_face_sum
+    assert flux[0].abs() < 1e-14 and flux[-1].abs() < 1e-14
+    assert torch.allclose(flux[1:] - flux[:-1], total, rtol=0, atol=1e-13)

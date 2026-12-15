@@ -58,11 +58,15 @@ def initialize_flow_interpolated(field_file, nx, ny, nz, Lx, Ly, Lz, z_c, z_f,
     Lz_s = float(z_f_s[-1])
     dxs, dys = Lx_s / nxs, Ly_s / nys
 
-    if source_half != 'lower' and Lz_s > Lz:
-        raise ValueError(f"source_half='{source_half}' not supported (only 'lower')")
+    if source_half not in ('lower', 'stretch'):
+        raise ValueError(f"source_half={source_half!r} not supported ('lower' or 'stretch')")
+    # 'stretch' maps the full source height onto the full target height, for a
+    # source in other length units (e.g. a delta = 1 channel over h = 1 cubes).
+    rz = Lz_s / Lz if source_half == 'stretch' else 1.0
     print(f"  source: {nxs}x{nys}x{nzs}, L = ({Lx_s:.4f}, {Ly_s:.4f}, {Lz_s:.4f})", flush=True)
     print(f"  target: {nx}x{ny}x{nz}, L = ({Lx:.4f}, {Ly:.4f}, {Lz:.4f})"
-          + (f" [lower {Lz/Lz_s:.2f} of source height]" if Lz_s > Lz else ""), flush=True)
+          + (" [stretched in z]" if source_half == 'stretch' else
+             f" [lower {Lz/Lz_s:.2f} of source height]" if Lz_s > Lz else ""), flush=True)
 
     # Refresh periodic ghost layers of the source (cheap insurance; z ghosts
     # are re-applied by the loader already)
@@ -96,9 +100,9 @@ def initialize_flow_interpolated(field_file, nx, ny, nz, Lx, Ly, Lz, z_c, z_f,
     x_cent_t = x_cent_t.clamp(x_cent_s[0], x_cent_s[-1])
     y_cent_t = y_cent_t.clamp(y_cent_s[0], y_cent_s[-1])
 
-    u = _trilinear(u_s, x_face_s, y_cent_s, z_c_s, x_face_t, y_cent_t, z_c.to(dev))
-    v = _trilinear(v_s, x_cent_s, y_face_s, z_c_s, x_cent_t, y_face_t, z_c.to(dev))
-    w = _trilinear(w_s, x_cent_s, y_cent_s, z_f_s, x_cent_t, y_cent_t, z_f.to(dev))
+    u = _trilinear(u_s, x_face_s, y_cent_s, z_c_s, x_face_t, y_cent_t, z_c.to(dev) * rz)
+    v = _trilinear(v_s, x_cent_s, y_face_s, z_c_s, x_cent_t, y_face_t, z_c.to(dev) * rz)
+    w = _trilinear(w_s, x_cent_s, y_cent_s, z_f_s, x_cent_t, y_cent_t, z_f.to(dev) * rz)
     p = torch.zeros(nx + 2, ny + 2, nz + 2, dtype=dt, device=dev)
 
     print(f"  interpolated: u in [{u.min().item():.4f}, {u.max().item():.4f}]", flush=True)

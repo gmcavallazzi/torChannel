@@ -168,13 +168,22 @@ class ChannelFlow:
         self.stretching_type = config['domain'].get('stretching_type', 'symmetric')
 
         # Validate stretching type
-        if self.stretching_type not in ['symmetric', 'bottom', 'hybrid', 'double']:
-            raise ValueError(f"Invalid stretching type: {self.stretching_type}. Must be 'symmetric', 'bottom', 'hybrid', or 'double'")
+        if self.stretching_type not in ['symmetric', 'bottom', 'uniform', 'hybrid', 'double']:
+            raise ValueError(f"Invalid stretching type: {self.stretching_type}. Must be 'symmetric', 'bottom', 'uniform', 'hybrid', or 'double'")
 
         self.nu = 1.0 / config['flow']['Re']
         self.Re_tau = config['flow']['Re_tau']
         self.U_bulk = config['flow']['U_bulk']
-        self.gamma = config['flow']['gamma']
+        # flow.gamma shapes the symmetric and bottom grids only
+        self.gamma = config['flow']['gamma'] if self.stretching_type in ('symmetric', 'bottom') \
+            else config['flow'].get('gamma', 0.0)
+        # Constant body force (per unit mass) instead of constant flow rate.
+        # Fixes u_tau a priori; U_bulk is then only the initial bulk velocity.
+        self.pressure_gradient = config['flow'].get('pressure_gradient', None)
+        if self.pressure_gradient is not None:
+            self.pressure_gradient = float(self.pressure_gradient)
+            print(f"Forcing: constant pressure gradient {self.pressure_gradient:.6g} "
+                  f"(U_bulk only sets the initial field)", flush=True)
 
         # Read boundary condition configuration
         bc_config = config.get('boundary_conditions', {})
@@ -184,6 +193,13 @@ class ChannelFlow:
         # Validate BC type
         if self.top_wall_bc_type not in ['dirichlet', 'neumann']:
             raise ValueError(f"Invalid top wall BC type: {self.top_wall_bc_type}. Must be 'dirichlet' or 'neumann'")
+
+        # LES, obstacles and pressure-gradient forcing live in step_imex only.
+        for key, on in (('les', config.get('les', {}).get('enabled', False)),
+                        ('obstacles', config.get('obstacles', {}).get('enabled', False)),
+                        ('flow.pressure_gradient', self.pressure_gradient is not None)):
+            if on and config['time'].get('scheme', 'IMEX') != 'IMEX':
+                raise ValueError(f"{key} requires time.scheme: IMEX")
 
         print(f"Top wall BC type: {self.top_wall_bc_type}", flush=True)
 
@@ -247,7 +263,7 @@ class ChannelFlow:
         # Generate grid (now created on correct device)
         if self.stretching_type == 'hybrid':
             # Import hybrid grid generator
-            from utils import generate_hybrid_grid
+            from torchannel.utils import generate_hybrid_grid
 
             # Read hybrid grid parameters from config
             nz_uniform = config['grid'].get('nz_uniform', 75)
@@ -270,7 +286,7 @@ class ChannelFlow:
         elif self.stretching_type == 'double':
             # Double-stretched canopy grid: clustering at the bed AND at the
             # canopy tips (z_transition), one-sided stretching above
-            from utils import generate_double_stretched_grid
+            from torchannel.utils import generate_double_stretched_grid
 
             nz_canopy = config['grid'].get('nz_canopy', 100)
             nz_outer = config['grid'].get('nz_outer', 200)
@@ -326,6 +342,25 @@ class ChannelFlow:
         self.cell_vol_ratio = self.cell_vol # Renamed for clarity, but keeping variable name to match usage
         self.total_volume = self.Lx * self.Ly * self.Lz
 
+        # Grid-aligned solid obstacles, and the LES closure that needs to know
+        # about them. Both None by default, leaving the DNS path untouched.
+        self.obstacles = None
+        if config.get('obstacles', {}).get('enabled', False):
+            if config.get('canopy', {}).get('enabled', False):
+                raise ValueError("obstacles and canopy cannot both be enabled")
+            from torchannel.obstacles import Obstacles
+            self.obstacles = Obstacles(config['obstacles'], self.nx, self.ny, self.nz,
+                                       self.Lx, self.Ly, self.Lz, self.z_f, self.z_c,
+                                       self.dz_c, self.dz_f, self.top_wall_bc_type,
+                                       dtype=self.dtype)
+            self.obstacles.save_geometry(self.results_folder)
+        self.sgs = None
+        if config.get('les', {}).get('enabled', False):
+            from torchannel.les import SubgridModel
+            self.sgs = SubgridModel(config['les'], self.nx, self.ny, self.nz,
+                                    self.dx, self.dy, self.dz_c_c, self.dz_f_c, self.nu,
+                                    self.top_wall_bc_type, self.obstacles)
+
         save_grid_csv(self.z_f, self.z_c, self.dz_f, self.dz_c, self.nz, self.results_folder)
         plot_grid(self.z_f, self.z_c, self.results_folder)
 
@@ -344,7 +379,7 @@ class ChannelFlow:
             if field_file is None:
                 raise ValueError("initialization.type 'interpolate' requires initialization.field_file")
             self.forcing = 0.0
-            from initflow import initialize_flow_interpolated
+            from torchannel.initflow import initialize_flow_interpolated
             self.u, self.v, self.w, self.p = initialize_flow_interpolated(
                 field_file, self.nx, self.ny, self.nz, self.Lx, self.Ly, self.Lz,
                 self.z_c, self.z_f, device=self.device,
@@ -373,6 +408,10 @@ class ChannelFlow:
         print(f"DEBUG: u.dtype = {self.u.dtype}", flush=True)
         if torch.isnan(self.u).any() or torch.isnan(self.v).any() or torch.isnan(self.w).any():
              print("DEBUG: NaNs detected immediately after initialize_flow!", flush=True)
+
+        if self.obstacles is not None:
+            self.obstacles.enforce(self.u, self.v, self.w)
+            apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
 
         # Rescale u to match U_bulk exactly (discrete integration)
         # This prevents a large initial forcing kick that distorts the profile
@@ -493,22 +532,30 @@ class ChannelFlow:
             else:
                 stats_delta = self.Lz / 2.0
 
-            self.turbulence_stats = TurbulenceStats(
-                self.nx, self.ny, self.nz,
-                self.Lx, self.Ly, self.Lz,
-                self.z_c, self.z_f, self.dz_c, self.dz_f,
-                self.dx, self.dy, self.nu,
-                self.Re_tau, z_plus_target=z_plus_target,
-                device=self.device,
-                spectra_z=stats_config.get('spectra_z', None),
-                top_wall_bc_type=self.top_wall_bc_type,
-                delta=stats_delta
-            )
+            if self.obstacles is not None:
+                # Plane averages are not Reynolds averages between buildings.
+                from torchannel.obstacle_stats import ObstacleStats
+                self.turbulence_stats = ObstacleStats(self.obstacles, self.nu)
+            else:
+                self.turbulence_stats = TurbulenceStats(
+                    self.nx, self.ny, self.nz,
+                    self.Lx, self.Ly, self.Lz,
+                    self.z_c, self.z_f, self.dz_c, self.dz_f,
+                    self.dx, self.dy, self.nu,
+                    self.Re_tau, z_plus_target=z_plus_target,
+                    device=self.device,
+                    spectra_z=stats_config.get('spectra_z', None),
+                    top_wall_bc_type=self.top_wall_bc_type,
+                    delta=stats_delta
+                )
 
             # Load statistics state if restarting
             if stats_restart_file is not None:
                 print(f"  Loading statistics state from: {stats_restart_file}", flush=True)
                 self.turbulence_stats.load_state(stats_restart_file)
+                if self.sgs is not None:
+                    self.sgs.load(os.path.join(os.path.dirname(stats_restart_file),
+                                               'sgs_stats.npz'))
         else:
             self.turbulence_stats = None
             print(f"\nStatistics collection disabled (n_stats = 0)", flush=True)
@@ -553,6 +600,8 @@ class ChannelFlow:
             self.w = self.w.to(self.dtype)
             self.p = self.p.to(self.dtype)
 
+        p_restart = self.p.clone() if (is_restart and self.obstacles is not None) else None
+
         # Save initial fields
         u_tau_init = compute_u_tau(self.u, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
@@ -587,6 +636,27 @@ class ChannelFlow:
                                                     
         # Reapply BCs
         self.apply_bc_uvw()  # Fused boundary conditions
+
+        if self.obstacles is not None and is_restart:
+            # Already consistent: carry on from the saved pressure and force, so
+            # that a run split over several jobs is the same run.
+            self.p = p_restart
+            with np.load(field_file) as d:
+                self.forcing = float(d['forcing'])
+        elif self.obstacles is not None:
+            # A channel profile is far from a flow around buildings: alternate
+            # the two constraints until both roughly hold. The potential used
+            # here is not a pressure, so it must not seed the incremental scheme.
+            for _ in range(10):
+                self.obstacles.enforce(self.u, self.v, self.w)
+                self.apply_bc_uvw()
+                div = compute_divergence(self.u, self.v, self.w, self.nx, self.ny, self.nz,
+                                         self.dx, self.dy, self.dz_f_c)
+                project_velocity(self.u, self.v, self.w, self._solve_pressure(div),
+                                 self.nx, self.ny, self.nz,
+                                 self.dx, self.dy, self.dz_c_c, self.dz_f_c, 1.0)
+                self.apply_bc_uvw()
+            self.p = torch.zeros_like(self.p)
 
         # Check divergence after projection
         div_final = compute_divergence(self.u, self.v, self.w, self.nx, self.ny, self.nz,
@@ -771,8 +841,8 @@ class ChannelFlow:
 
         Returns a dict; 'ratio' is 1 when the discrete balance closes.
         """
-        if self._f_applied is None:
-            return None
+        if self._f_applied is None or self.obstacles is not None:
+            return None     # obstacles: drag is not wall stress, see ObstacleStats
         if self.canopy is not None:
             delta = self.Lz - self.canopy_h
         elif self.top_wall_bc_type == 'neumann':
@@ -803,9 +873,11 @@ class ChannelFlow:
             'dz_f': torch.float64, 'dz_c': torch.float64,
             'z_c': torch.float64, 'z_f': torch.float64,
         }
+        if self.sgs is not None:
+            expected['sgs.nu_t'] = self.dtype
         bad = []
         for name, want in expected.items():
-            t = getattr(self, name, None)
+            t = self.sgs.nu_t if name == 'sgs.nu_t' else getattr(self, name, None)
             if t is not None and torch.is_tensor(t) and t.dtype != want:
                 bad.append(f"{name}: {t.dtype} (expected {want})")
         if bad:
@@ -846,6 +918,11 @@ class ChannelFlow:
 
         # Clamp to min/max
         dt_new = min(max(dt_new, self.dt_min), self.dt_max)
+
+        # The SGS term is explicit, so it adds a viscous limit. Applied after the
+        # clamp: dt_min is a preference, stability is not.
+        if self.sgs is not None:
+            dt_new = min(dt_new, self.sgs.diffusive_dt())
 
         return dt_new
 
@@ -939,6 +1016,10 @@ class ChannelFlow:
         """
         self.apply_bc_uvw()  # Fused boundary conditions (3x faster than separate calls)
 
+        # The explicit half of Crank-Nicolson, taken at time level n.
+        if self.obstacles is not None:
+            lap_n = self.obstacles.explicit_diffusion(self.u, self.v, self.w)
+
         # ========== EXPLICIT PART: Advection + xy-diffusion ==========
 
         # Try to use fused IMEX kernel on GPU (Phase 4 optimization)
@@ -972,6 +1053,10 @@ class ChannelFlow:
             rhs_u_explicit = diff_xy_u - adv_u
             rhs_v_explicit = diff_xy_v - adv_v
             rhs_w_explicit = diff_xy_w - adv_w
+
+        if self.sgs is not None:
+            self.sgs.add_rhs(self.u, self.v, self.w,
+                             rhs_u_explicit, rhs_v_explicit, rhs_w_explicit)
 
         # NOTE: the bulk forcing is NOT added here. It is applied as an exact
         # uniform shift just before the projection (see below), the way CaNS
@@ -1031,16 +1116,36 @@ class ChannelFlow:
                              self.nx, self.ny, self.nz,
                              self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt_t)
 
+        # Same idea for the body force, on the paths added later. Applying all of
+        # it after the viscous solve leaves an O(nu dt/dz) excess of wall stress
+        # at steady state. With obstacles the known force goes in here and only
+        # its change afterwards; in the plain channel with a fixed pressure
+        # gradient, half goes in on each side of the solve, which cancels the
+        # splitting error exactly. (The default constant-flow-rate channel keeps
+        # the CaNS ordering so that existing results are unchanged.)
+        f_lag = 0.0
+        if self.pressure_gradient is not None:
+            f_lag = self.pressure_gradient
+        elif self.obstacles is not None and not self.freeze_forcing:
+            f_lag = self.forcing
+        if self.obstacles is not None:
+            self.obstacles.add_uniform(self.u, f_lag * dt)
+        elif self.pressure_gradient is not None:
+            self.u[1:self.nx + 1, 1:self.ny + 1, 1:self.nz + 1] += 0.5 * f_lag * dt
+
         # Solve (I - dt*nu*d²/dz²)u^(n+1) = u^*
         # where u^* is the velocity after explicit update
         self.apply_bc_uvw()  # Fused boundary conditions
 
-        self.u = solve_implicit_diffusion_u(self.u, dt_t, self.nx, self.ny, self.nz,
-                                            self.dz_c_c, self.dz_f_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
-        self.v = solve_implicit_diffusion_v(self.v, dt_t, self.nx, self.ny, self.nz,
-                                            self.dz_c_c, self.dz_f_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
-        self.w = solve_implicit_diffusion_w(self.w, dt_t, self.nx, self.ny, self.nz,
-                                            self.dz_c_c, self.dz_f_c, self.nu)
+        if self.obstacles is not None:
+            self.obstacles.implicit_diffusion(self.u, self.v, self.w, lap_n, dt_t, self.nu)
+        else:
+            self.u = solve_implicit_diffusion_u(self.u, dt_t, self.nx, self.ny, self.nz,
+                                                self.dz_c_c, self.dz_f_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
+            self.v = solve_implicit_diffusion_v(self.v, dt_t, self.nx, self.ny, self.nz,
+                                                self.dz_c_c, self.dz_f_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
+            self.w = solve_implicit_diffusion_w(self.w, dt_t, self.nx, self.ny, self.nz,
+                                                self.dz_c_c, self.dz_f_c, self.nu)
 
         # ========== CANOPY IBM FORCING (RKPM direct forcing) ==========
         # Applied to the fully advanced intermediate velocity, right before the
@@ -1071,7 +1176,12 @@ class ChannelFlow:
         # 1/dt its closed-loop response was itself dt-dependent, which denies the
         # scheme any clean temporal order of accuracy. The force is now DIAGNOSED
         # from the exact correction rather than controlled towards it.
-        if not self.freeze_forcing:
+        if self.obstacles is not None:
+            p_corr = self._force_and_project_obstacles(dt, dt_t, f_lag)
+        elif self.pressure_gradient is not None:
+            self.forcing = self.pressure_gradient
+            self.u[1:self.nx + 1, 1:self.ny + 1, 1:self.nz + 1] += 0.5 * self.forcing * dt
+        elif not self.freeze_forcing:
             u_bulk_star = compute_bulk_velocity(self.u, self.cell_vol_ratio,
                                                 self.total_volume)
             correction = self.U_bulk - u_bulk_star
@@ -1082,31 +1192,32 @@ class ChannelFlow:
         self._f_applied = self.forcing
         self._f_prev_used = self.forcing
 
-        # Update ghost cells for intermediate velocity before divergence computation
-        self.apply_bc_uvw()  # Fused boundary conditions
+        if self.obstacles is None:
+            # Update ghost cells for intermediate velocity before divergence computation
+            self.apply_bc_uvw()  # Fused boundary conditions
 
-        # ========== PROJECTION STEP ==========
-        # Step 1: Compute divergence of intermediate velocity
-        div = compute_divergence(self.u, self.v, self.w, self.nx, self.ny, self.nz,
-                                 self.dx, self.dy, self.dz_f_c)
+            # ========== PROJECTION STEP ==========
+            # Step 1: Compute divergence of intermediate velocity
+            div = compute_divergence(self.u, self.v, self.w, self.nx, self.ny, self.nz,
+                                     self.dx, self.dy, self.dz_f_c)
 
-        # Step 2: Solve the Poisson equation. Incremental: the unknown is the
-        # pressure CORRECTION p', not the whole pressure. Non-incremental
-        # (legacy): it is the whole pressure and p^n never entered the momentum
-        # step, so nothing is accumulated.
-        p_corr = self._solve_pressure(div / dt)
+            # Step 2: Solve the Poisson equation. Incremental: the unknown is the
+            # pressure CORRECTION p', not the whole pressure. Non-incremental
+            # (legacy): it is the whole pressure and p^n never entered the momentum
+            # step, so nothing is accumulated.
+            p_corr = self._solve_pressure(div / dt)
 
-        # Diagnostic: check pressure solution (only every 100 steps to minimize GPU-CPU sync overhead)
-        if self.current_step % 100 == 0:
-            if torch.any(torch.isnan(p_corr)) or torch.any(torch.isinf(p_corr)):
-                print(f"WARNING: Pressure has NaN or Inf values at step {self.current_step}!", flush=True)
+            # Diagnostic: check pressure solution (only every 100 steps to minimize GPU-CPU sync overhead)
+            if self.current_step % 100 == 0:
+                if torch.any(torch.isnan(p_corr)) or torch.any(torch.isinf(p_corr)):
+                    print(f"WARNING: Pressure has NaN or Inf values at step {self.current_step}!", flush=True)
 
-        # Step 3: Project velocity to divergence-free field: u = u* - dt*∇p'
-        # (dt_t is a 0-D tensor — see the implicit-diffusion call above — so the
-        # compiled projection does not recompile when the adaptive dt changes.)
-        self.u, self.v, self.w = project_velocity(self.u, self.v, self.w, p_corr,
-                                                   self.nx, self.ny, self.nz,
-                                                   self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt_t)
+            # Step 3: Project velocity to divergence-free field: u = u* - dt*∇p'
+            # (dt_t is a 0-D tensor — see the implicit-diffusion call above — so the
+            # compiled projection does not recompile when the adaptive dt changes.)
+            self.u, self.v, self.w = project_velocity(self.u, self.v, self.w, p_corr,
+                                                       self.nx, self.ny, self.nz,
+                                                       self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt_t)
 
         # Step 4: accumulate the pressure, p^{n+1} = p^n + p'. The correction
         # carries valid ghosts from the Poisson solve (periodic x/y, Neumann z)
@@ -1126,6 +1237,38 @@ class ChannelFlow:
         u_bulk_current = compute_bulk_velocity(self.u, self.cell_vol_ratio, self.total_volume)
 
         return u_bulk_current, self.forcing
+
+    def _force_and_project_obstacles(self, dt, dt_t, f_lag):
+        """Flow-rate correction + no-slip on the solids + projection, n_iter times.
+
+        f_lag is the body force already applied in the momentum step. The shift acts on fluid nodes only. It is then no longer divergence-free
+        (it stops at the building walls), but the projection still cannot move
+        the volume mean of u -- grad p averages to zero over a periodic box -- so
+        imposing the flow rate just before it remains exact. U_bulk is the
+        SUPERFICIAL velocity (volume flux / total area, solids included).
+
+        Returns the accumulated pressure correction.
+        """
+        ob = self.obstacles
+        p_total, shift = None, 0.0
+        for _ in range(ob.n_iter):
+            ob.enforce(self.u, self.v, self.w)
+            if self.pressure_gradient is None and not self.freeze_forcing:
+                du = (self.U_bulk - compute_bulk_velocity(
+                    self.u, self.cell_vol_ratio, self.total_volume)
+                      ) * self.total_volume / ob.fluid_volume_u
+                ob.add_uniform(self.u, du)
+                shift = shift + du
+            self.apply_bc_uvw()
+            div = compute_divergence(self.u, self.v, self.w, self.nx, self.ny, self.nz,
+                                     self.dx, self.dy, self.dz_f_c)
+            p_corr = self._solve_pressure(div / dt)
+            project_velocity(self.u, self.v, self.w, p_corr, self.nx, self.ny, self.nz,
+                             self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt_t)
+            # clone: the FFT solver returns its reusable workspace
+            p_total = p_corr.clone() if p_total is None else p_total + p_corr
+        self.forcing = f_lag + shift / dt
+        return p_total
 
     def step_rk3(self, dt):
         """
@@ -1153,6 +1296,90 @@ class ChannelFlow:
         """
         raise NotImplementedError("RK3 scheme not yet implemented. Use 'AB2', 'IMEX', or 'FE' time stepping.")
 
+    def _append_timeseries(self, timeseries_data):
+        """Append the buffered diagnostics to timeseries.npz and empty the buffer."""
+        # Save accumulated time series data to binary file
+        if timeseries_data['index'] > 0:
+            npz_file = os.path.join(self.results_folder, 'timeseries.npz')
+
+            # Extract filled portion of arrays
+            n_filled = timeseries_data['index']
+            chunk_step = timeseries_data['step'][:n_filled]
+            chunk_time = timeseries_data['time'][:n_filled]
+            chunk_u_bulk = timeseries_data['u_bulk'][:n_filled]
+            chunk_u_tau = timeseries_data['u_tau'][:n_filled]
+            chunk_forcing = timeseries_data['forcing'][:n_filled]
+            chunk_drag = timeseries_data['canopy_drag_x'][:n_filled]
+            chunk_u_tau_tip = timeseries_data['u_tau_tip'][:n_filled]
+
+            # Append to existing file or create new one
+            if os.path.exists(npz_file):
+                # Load existing data
+                existing = np.load(npz_file)
+                # Concatenate with new chunk
+                all_step = np.concatenate([existing['step'], chunk_step])
+                all_time = np.concatenate([existing['time'], chunk_time])
+                all_u_bulk = np.concatenate([existing['u_bulk'], chunk_u_bulk])
+                all_u_tau = np.concatenate([existing['u_tau'], chunk_u_tau])
+                all_forcing = np.concatenate([existing['forcing'], chunk_forcing])
+                # Backward compatibility: older files lack the canopy keys
+                n_prev = len(existing['step'])
+                prev_drag = existing['canopy_drag_x'] if 'canopy_drag_x' in existing \
+                    else np.zeros(n_prev)
+                prev_tip = existing['u_tau_tip'] if 'u_tau_tip' in existing \
+                    else np.zeros(n_prev)
+                all_drag = np.concatenate([prev_drag, chunk_drag])
+                all_u_tau_tip = np.concatenate([prev_tip, chunk_u_tau_tip])
+                extra = {k: np.concatenate([existing[k] if k in existing else np.zeros(n_prev),
+                                            timeseries_data[k][:n_filled]])
+                         for k in ('form_drag', 'fric_drag')}
+            else:
+                # First save - use chunk data directly
+                all_step = chunk_step
+                all_time = chunk_time
+                all_u_bulk = chunk_u_bulk
+                all_u_tau = chunk_u_tau
+                all_forcing = chunk_forcing
+                all_drag = chunk_drag
+                all_u_tau_tip = chunk_u_tau_tip
+                extra = {k: timeseries_data[k][:n_filled] for k in ('form_drag', 'fric_drag')}
+            if self.obstacles is None:
+                extra = {}
+
+            # Save to binary file (compressed for efficiency)
+            np.savez_compressed(npz_file,
+                               step=all_step,
+                               time=all_time,
+                               u_bulk=all_u_bulk,
+                               u_tau=all_u_tau,
+                               forcing=all_forcing,
+                               canopy_drag_x=all_drag,
+                               u_tau_tip=all_u_tau_tip, **extra)
+
+            # Reset index for next chunk
+            timeseries_data['index'] = 0
+
+    def _rotate_checkpoint(self):
+        """Keep the previous checkpoint, and only that one, as *_prev.npz.
+
+        Field and statistics are rotated together so each pair is consistent, and
+        a job killed while writing still leaves a complete checkpoint behind.
+        """
+        names = ['fields.npz', 'sgs_stats.npz']
+        if self.turbulence_stats is not None:
+            names.append(os.path.basename(self.stats_state_path))
+        for name in names:
+            path = os.path.join(self.results_folder, name)
+            prev = path[:-len('.npz')] + '_prev.npz'
+            if os.path.exists(path):
+                os.replace(path, prev)
+            elif os.path.exists(prev):
+                os.remove(prev)         # would belong to an older field
+
+    def _save_sgs_stats(self):
+        if self.sgs is not None:
+            self.sgs.save(os.path.join(self.results_folder, 'sgs_stats.npz'), self.z_c, self.z_f)
+
     def run_simulation(self):
         import time
 
@@ -1172,8 +1399,11 @@ class ChannelFlow:
         # Compute friction velocity from Re_tau for grid display.
         # Canopy convention: Re_tau uses H = outer region height = Lz - h.
         # Open channel without canopy: full height; closed channel: half height.
+        # Obstacles: Re_tau = u_tau h / nu, the urban-canopy convention.
         if self.canopy is not None:
             delta = self.Lz - self.canopy_h
+        elif self.obstacles is not None:
+            delta = self.obstacles.h_max
         elif self.top_wall_bc_type == 'neumann':
             delta = self.Lz
         else:
@@ -1201,6 +1431,10 @@ class ChannelFlow:
                   f"{'u_bulk':>10} {'u_tau':>10} {'forcing':>12}")
         if self.canopy is not None:
             header += f" {'canopy_Fx':>12} {'u_tau_tip':>10}"
+        if self.obstacles is not None:
+            header += f" {'form_drag':>10} {'fric_drag':>10} {'u_tau_tot':>10} {'leak':>9}"
+        if self.sgs is not None:
+            header += f" {'nut/nu':>8}"
         print(header, flush=True)
         print("="*90, flush=True)
         
@@ -1219,9 +1453,12 @@ class ChannelFlow:
             'forcing': np.zeros(chunk_size, dtype=np.float64),
             'canopy_drag_x': np.zeros(chunk_size, dtype=np.float64),
             'u_tau_tip': np.zeros(chunk_size, dtype=np.float64),
+            'form_drag': np.zeros(chunk_size, dtype=np.float64),
+            'fric_drag': np.zeros(chunk_size, dtype=np.float64),
             'index': 0  # Current fill index
         }
         
+        failed = False
         step = self.initial_step
         while step < self.n_steps and self.time < self.t_max:
             step += 1
@@ -1292,6 +1529,13 @@ class ChannelFlow:
                 timeseries_data['forcing'][idx] = forcing_scalar
                 timeseries_data['canopy_drag_x'][idx] = canopy_drag_x_scalar
                 timeseries_data['u_tau_tip'][idx] = u_tau_tip_scalar
+                if self.obstacles is not None:
+                    ob = self.obstacles      # per unit plan area, comparable to u_tau^2
+                    form_drag = ob.form_drag_profile(self.p).sum().item() / (self.Lx * self.Ly)
+                    fric_drag = ob.friction_drag_profile(self.u, self.nu).sum().item() / (self.Lx * self.Ly)
+                    obstacle_leak = ob.leak(self.u, self.v, self.w).item()
+                    timeseries_data['form_drag'][idx] = form_drag
+                    timeseries_data['fric_drag'][idx] = fric_drag
                 timeseries_data['index'] += 1
 
             # Collect turbulence statistics if enabled and conditions met
@@ -1316,8 +1560,14 @@ class ChannelFlow:
                     fx_prof[:self.canopy.n_rings] = self.canopy.last_fx_rings
 
                 # Accumulate statistics (all operations stay on device)
-                self.turbulence_stats.accumulate_statistics(self.u, self.v, self.w, u_tau_for_stats,
-                                                            fx_profile=fx_prof)
+                if self.obstacles is not None:
+                    self.turbulence_stats.accumulate_statistics(
+                        self.u, self.v, self.w, self.p, self.forcing)
+                else:
+                    self.turbulence_stats.accumulate_statistics(self.u, self.v, self.w, u_tau_for_stats,
+                                                                fx_profile=fx_prof)
+                if self.sgs is not None:
+                    self.sgs.accumulate()
 
             # Save time series data and flow fields every n_save steps
             if step % self.n_save == 0:
@@ -1339,6 +1589,7 @@ class ChannelFlow:
                                     forcing_error.item() if torch.is_tensor(forcing_error) else forcing_error,
                                     self.results_folder, 'fields_error.npz')
                     print(f"Error state saved to fields_error.npz", flush=True)
+                    failed = True
                     break  # Exit simulation loop
 
                 # Compute diagnostics for saving if not already computed this step
@@ -1354,63 +1605,10 @@ class ChannelFlow:
                           f"   (using the REPORTED forcing: {_mb['ratio_reported']:.6f})",
                           flush=True)
 
-                # Save accumulated time series data to binary file
-                if timeseries_data['index'] > 0:
-                    import os
-                    npz_file = os.path.join(self.results_folder, 'timeseries.npz')
-
-                    # Extract filled portion of arrays
-                    n_filled = timeseries_data['index']
-                    chunk_step = timeseries_data['step'][:n_filled]
-                    chunk_time = timeseries_data['time'][:n_filled]
-                    chunk_u_bulk = timeseries_data['u_bulk'][:n_filled]
-                    chunk_u_tau = timeseries_data['u_tau'][:n_filled]
-                    chunk_forcing = timeseries_data['forcing'][:n_filled]
-                    chunk_drag = timeseries_data['canopy_drag_x'][:n_filled]
-                    chunk_u_tau_tip = timeseries_data['u_tau_tip'][:n_filled]
-
-                    # Append to existing file or create new one
-                    if os.path.exists(npz_file):
-                        # Load existing data
-                        existing = np.load(npz_file)
-                        # Concatenate with new chunk
-                        all_step = np.concatenate([existing['step'], chunk_step])
-                        all_time = np.concatenate([existing['time'], chunk_time])
-                        all_u_bulk = np.concatenate([existing['u_bulk'], chunk_u_bulk])
-                        all_u_tau = np.concatenate([existing['u_tau'], chunk_u_tau])
-                        all_forcing = np.concatenate([existing['forcing'], chunk_forcing])
-                        # Backward compatibility: older files lack the canopy keys
-                        n_prev = len(existing['step'])
-                        prev_drag = existing['canopy_drag_x'] if 'canopy_drag_x' in existing \
-                            else np.zeros(n_prev)
-                        prev_tip = existing['u_tau_tip'] if 'u_tau_tip' in existing \
-                            else np.zeros(n_prev)
-                        all_drag = np.concatenate([prev_drag, chunk_drag])
-                        all_u_tau_tip = np.concatenate([prev_tip, chunk_u_tau_tip])
-                    else:
-                        # First save - use chunk data directly
-                        all_step = chunk_step
-                        all_time = chunk_time
-                        all_u_bulk = chunk_u_bulk
-                        all_u_tau = chunk_u_tau
-                        all_forcing = chunk_forcing
-                        all_drag = chunk_drag
-                        all_u_tau_tip = chunk_u_tau_tip
-
-                    # Save to binary file (compressed for efficiency)
-                    np.savez_compressed(npz_file,
-                                       step=all_step,
-                                       time=all_time,
-                                       u_bulk=all_u_bulk,
-                                       u_tau=all_u_tau,
-                                       forcing=all_forcing,
-                                       canopy_drag_x=all_drag,
-                                       u_tau_tip=all_u_tau_tip)
-
-                    # Reset index for next chunk
-                    timeseries_data['index'] = 0
+                self._append_timeseries(timeseries_data)
 
                 # Save flow fields (use scalar versions)
+                self._rotate_checkpoint()
                 save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
                                 self.Lx, self.Ly, step, self.time, u_tau_scalar, forcing_scalar,
                                 self.results_folder, 'fields.npz')
@@ -1418,6 +1616,7 @@ class ChannelFlow:
                 # Save statistics state checkpoint if statistics are being collected
                 if self.turbulence_stats is not None and self.turbulence_stats.n_samples > 0:
                     self.turbulence_stats.save_state(self.stats_state_path)
+                    self._save_sgs_stats()
 
             # Archived snapshot (kept, not overwritten; independent of n_save)
             if self.n_snapshot > 0 and step % self.n_snapshot == 0:
@@ -1436,6 +1635,11 @@ class ChannelFlow:
                        f"{u_bulk_scalar:10.6f} {u_tau_scalar:10.6f} {forcing_scalar:12.3e}")
                 if self.canopy is not None:
                     row += f" {canopy_drag_x_scalar:12.4e} {u_tau_tip_scalar:10.6f}"
+                if self.obstacles is not None:
+                    row += (f" {form_drag:10.6f} {fric_drag:10.6f} "
+                            f"{self.obstacles.friction_velocity(forcing_scalar):10.6f} {obstacle_leak:9.2e}")
+                if self.sgs is not None:
+                    row += f" {(self.sgs.nu_t[1:-1, 1:-1, 1:-1].mean() / self.nu).item():8.4f}"
                 print(row, flush=True)
         
         # Print header
@@ -1445,14 +1649,27 @@ class ChannelFlow:
         print(f"Total wall time: {total_wall_time:.2f}s", flush=True)
         print("="*90 + "\n", flush=True)
 
-        # Finalize and save turbulence statistics if enabled
-        if self.turbulence_stats is not None and self.turbulence_stats.n_samples > 0:
+        # Bring the rolling checkpoint up to the last step, so that the field and
+        # the statistics state saved below always belong together and --continue
+        # neither repeats nor skips samples.
+        if not failed and step > self.initial_step and step % self.n_save != 0:
+            self._append_timeseries(timeseries_data)
+            self._rotate_checkpoint()
+            save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
+                             self.Lx, self.Ly, step, self.time,
+                             compute_u_tau(self.u, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type),
+                             self.forcing, self.results_folder, 'fields.npz')
+
+        # Finalize and save turbulence statistics if enabled. Not after a blow-up:
+        # that would replace the last good statistics state with a poisoned one.
+        if not failed and self.turbulence_stats is not None and self.turbulence_stats.n_samples > 0:
             n_samples = self.turbulence_stats.n_samples
             print(f"\nFinalizing turbulence statistics ({n_samples} samples collected)...", flush=True)
             # Save final state checkpoint before finalizing
             self.turbulence_stats.save_state(self.stats_state_path)
             # Save finalized statistics
             self.turbulence_stats.save_statistics(self.stats_output_path)
+            self._save_sgs_stats()
 
         u_profile = self.u[0, 0, :]
         plot_profile(u_profile, self.z_c, 'u', 'z', 'Final velocity profile',
@@ -1462,6 +1679,8 @@ class ChannelFlow:
         u_tau_final = compute_u_tau(self.u, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
         u_bulk_final = compute_bulk_velocity(self.u, self.cell_vol_ratio, self.total_volume)
         forcing_final = (self.U_bulk - u_bulk_final) / self.dt
+        if self.obstacles is not None or self.pressure_gradient is not None:
+            forcing_final = self.forcing
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
                         self.Lx, self.Ly, step, self.time, u_tau_final, forcing_final,
                         self.results_folder, 'fields_final.npz')

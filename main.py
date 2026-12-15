@@ -1,21 +1,7 @@
-import torch
-import argparse
-from solver import ChannelFlow
+import sys
 
-# Set double precision for stability
-torch.set_default_dtype(torch.float64)
-
-def main():
-    parser = argparse.ArgumentParser(description='DNS Channel Flow Simulation')
-    parser.add_argument('config', 
-                       type=str, 
-                       nargs='?',  # Makes it optional
-                       default='config.yaml',
-                       help='Path to configuration file (default: config.yaml)')
-    args = parser.parse_args()
-    
-    solver = ChannelFlow(config_file=args.config)
-    solver.run_simulation()
+from torchannel.cli import run
 
 if __name__ == "__main__":
-    main()
+    # Historical default: `python main.py` alone runs ./config.yaml
+    sys.exit(run(sys.argv[1:] or ["config.yaml"]))

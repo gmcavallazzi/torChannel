@@ -87,12 +87,13 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | | |
 |---|---|
 | Equations | Incompressible Navier–Stokes, constant density, constant viscosity |
-| Geometry | Plane channel. Periodic in x and y; walls in z |
+| Geometry | Plane channel, optionally with grid-aligned solid obstacles (cubes, boxes, height maps). Periodic in x and y; walls in z |
+| Turbulence | DNS by default; wall-resolved LES with WALE, Vreman or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
 | Time integration | `IMEX` (AB2 on advection + xy-diffusion, implicit z-diffusion) for production; `FE` for testing |
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases |
-| Grids | Uniform in x,y. In z: `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
-| Forcing | Constant flow rate, via a feedback controller on the bulk velocity |
+| Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
+| Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |
 | Initialisation | `parabolic`, `uniform`, `vortices` (+ seeded random perturbations), restart from a checkpoint, or `interpolate` from a field on a *different* grid |
 | Immersed boundary | Rigid filamentous canopies (RKPM direct forcing) — see [`docs/CANOPY.md`](docs/CANOPY.md) |
 | Control | Steppable environment with wall blowing/suction; optional `gymnasium` adapter — see [`torchannel/control.py`](torchannel/control.py) |
@@ -101,9 +102,9 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 
 **Not supported.** Backpropagation *through* the solver (in-place ops, CUDA-graph
 capture and preallocated buffers all fight autograd — the control environment is
-for gradient-free methods). No scalar transport, temperature or buoyancy. No LES
-or wall model — this is DNS, and the resolution burden is yours. No inflow/outflow or
-streamwise development. No constant-pressure-gradient forcing (flow rate only).
+for gradient-free methods). No scalar transport, temperature or buoyancy. No
+wall model — LES is wall-resolved, so the near-wall resolution burden is yours. No inflow/outflow or
+streamwise development.
 No flexible or moving immersed bodies. `RK3` is a stub that raises
 `NotImplementedError`. **Single GPU only** — there is no MPI or domain
 decomposition, which is the hard ceiling on problem size.

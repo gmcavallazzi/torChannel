@@ -1,0 +1,70 @@
+# The cubes of config.yaml with fewer cells and fewer steps: the same h/32 up to
+# z = 1.5h, stretched above (1.3M cells instead of 2.1M), and CFL 0.6 instead of 0.4.
+# Compare its profiles with config.yaml to see what the two changes cost.
+#
+#   torchannel-run examples/urban_cubes/config_fast.yaml
+
+grid:
+  nx: 128                            # 32 cells per cube edge
+  ny: 128
+  nz: 80                             # nz_uniform + nz_stretched
+  nz_uniform: 48                     # h/32 up to z_transition
+  nz_stretched: 32
+
+domain:
+  Lx: 4.0
+  Ly: 4.0
+  Lz: 4.0
+  stretching_type: "hybrid"
+  z_transition: 1.5                  # keeps the shear layer at the roofs on fine cells
+  gamma_stretched: auto              # continues the uniform spacing, 7% growth at most
+
+flow:
+  Re: 500.0                          # nu = 1/Re
+  Re_tau: 500.0                      # u_tau h / nu
+  U_bulk: 6.0
+  pressure_gradient: 0.25            # u_tau^2 / H, the paper's definition of u_tau = 1
+
+obstacles:
+  enabled: true
+  type: cubes
+  h: 1.0
+  n_x: 2
+  n_y: 2
+  layout: staggered
+  n_iter: 1
+
+les:
+  enabled: true
+  model: wale                        # closest on the stresses in the Re_tau 395 channel
+
+boundary_conditions:
+  top_wall: {type: "neumann"}
+
+initialization:
+  type: "interpolate"
+  field_file: "examples/re180_open/seed180_cans.npz"
+  source_half: stretch               # its height, delta = 1, becomes the 4h here
+
+solver: {type: "fft", poisson: diagonal}
+
+time:
+  scheme: "IMEX"
+  dt: 0.0005
+  dt_update_interval: 10
+  CFL_target: 0.6
+  dt_max: 0.005
+  dt_min: 0.00001
+  n_steps: 2000000000
+  t_max: 600.0
+
+compute: {device: "auto", precision: mixed}
+
+output:
+  results_folder: results_urban_fast
+  n_out: 200
+  n_save: 10000
+
+statistics:
+  n_stats: 20
+  t_stats: 200.0

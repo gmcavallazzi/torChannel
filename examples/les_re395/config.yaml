@@ -1,0 +1,68 @@
+# ==============================================================================
+# Re_tau = 395 CLOSED CHANNEL -- wall-resolved LES
+# ==============================================================================
+# 328k cells; MKM's DNS used 256x193x192.
+#   dx+ = 39, dy+ = 19, dz+ = 0.8 (wall) .. 24 (centre)
+#
+# Starts from a Re_tau = 180 closed-channel field in a box twice as long and wide:
+# squeezing it by 2 puts the streaks at their natural spacing in wall units for this
+# Re_tau. Any turbulent closed channel will do. Do NOT start from type: vortices --
+# it has no streamwise variation and the flow stays laminar-like for ever.
+#
+#   torchannel-run examples/les_re395/config.yaml --no-stats --t-max 150
+#   python scripts/check_stationarity.py results_les395_wale       # settled?
+#   torchannel-run examples/les_re395/config.yaml --continue --t-max 400
+#
+# Compare with the DNS:
+#   python scripts/plot_les_channel.py results_les395_wale --reference mkm395
+# Set les.enabled: false for the same grid without a model (an unresolved DNS).
+
+grid: {nx: 64, ny: 64, nz: 80}
+
+domain:
+  Lx: 6.283185307179586    # 2*pi
+  Ly: 3.141592653589793    # pi
+  Lz: 2.0
+  stretching_type: "symmetric"
+
+flow:
+  Re: 6881.75      # Re_b of MKM chan395, integrated from their U+ (17.545 * 392.24)
+  Re_tau: 392.24
+  U_bulk: 1.0
+  gamma: 2.4       # first cell dz+ = 0.8 on the DNS u_tau
+
+les:
+  enabled: true
+  model: wale          # wale | vreman | smagorinsky (undamped: baseline only)
+  # coefficient: 0.325 # default per model: wale 0.325, vreman 0.07, smagorinsky 0.1
+
+boundary_conditions:
+  top_wall: {type: "dirichlet"}
+
+initialization:
+  type: "interpolate"
+  field_file: "examples/re180_closed/seed_full180.npz"
+
+solver: {type: "fft"}
+
+time:
+  scheme: "IMEX"
+  dt: 0.005
+  dt_update_interval: 10
+  CFL_target: 0.4
+  dt_max: 0.03
+  dt_min: 0.0001
+  n_steps: 2000000000
+  t_max: 400.0
+
+compute: {device: "auto"}
+
+output:
+  results_folder: results_les395_wale
+  n_out: 100
+  n_save: 5000
+
+statistics:
+  n_stats: 20
+  t_stats: 150.0
+  spectra_z: [0.04, 0.2, 1.0]
