@@ -27,8 +27,11 @@ ROOT = os.path.dirname(os.path.dirname(HERE))          # the code being measured
 sys.path.insert(0, ROOT)
 
 # Turbulent fields the cases start from (fresh start: interpolated, rescaled).
-SEED_CHANNEL = os.environ.get('BENCH_SEED_CHANNEL',
-                              '/home/giorgio/torChannel/examples/re180_closed/seed_full180.npz')
+# developed turbulent channel at the benchmark's Reynolds number (WALE LES, 128x128x80):
+# the starting field of the 'turbulent' comparison runs
+SEED_CHANNEL_TURBULENT = os.environ.get(
+    'BENCH_SEED_CHANNEL_TURBULENT',
+    '/home/giorgio/torChannel-urban-wt/results_les395_wale_128/fields_final.npz')
 SEED_URBAN = os.environ.get('BENCH_SEED_URBAN',
                             '/home/giorgio/torChannel-urban-wt/results_urban_les32/fields_final.npz')
 
@@ -49,7 +52,24 @@ LAYERS = {
 PRODUCTION_LAYER = 'compile+graph'
 
 
-def case_config(case, n, precision, results_folder, stats=False):
+# Starting field. 'zero' (default): every field exactly zero, with the bulk-velocity target
+# and the pressure gradient set to zero so that it stays zero. The work of a step does not
+# depend on the values -- every solver is direct (no iteration to convergence) and nothing
+# branches or allocates according to the data -- so this times exactly the work of a real
+# flow, at any grid size, with nothing that can go unstable. Only the power draw differs
+# (fewer bits toggle), and it is not reported. 'turbulent': a developed field interpolated
+# onto the grid, for the comparison runs that check the timing does not depend on the flow.
+ZERO_DT = 1e-3            # any fixed value: nothing evolves
+
+
+def init_config(case, init):
+    if init == 'turbulent':
+        seed = SEED_URBAN if case == 'urban-les' else SEED_CHANNEL_TURBULENT
+        return {'type': 'interpolate', 'field_file': seed}
+    return {'type': 'uniform'}
+
+
+def case_config(case, n, precision, results_folder, stats=False, init='zero'):
     """Solver configuration (dict) for one case on an n^3 grid."""
     if case not in CASES:
         raise ValueError(case)
@@ -64,7 +84,7 @@ def case_config(case, n, precision, results_folder, stats=False):
                           'layout': 'staggered', 'n_iter': 1},
             'les': {'enabled': True, 'model': 'wale'},
             'boundary_conditions': {'top_wall': {'type': 'neumann'}},
-            'initialization': {'type': 'interpolate', 'field_file': SEED_URBAN},
+            'initialization': init_config(case, init),
             'solver': {'type': 'fft', 'poisson': 'diagonal'},
         }
     else:
@@ -75,9 +95,13 @@ def case_config(case, n, precision, results_folder, stats=False):
             'flow': {'Re': 6881.75, 'Re_tau': 392.24, 'U_bulk': 1.0, 'gamma': 2.4},
             'les': {'enabled': case == 'channel-les', 'model': 'wale'},
             'boundary_conditions': {'top_wall': {'type': 'dirichlet'}},
-            'initialization': {'type': 'interpolate', 'field_file': SEED_CHANNEL},
+            'initialization': init_config(case, init),
             'solver': {'type': 'fft'},
         }
+    if init == 'zero':
+        cfg['flow']['U_bulk'] = 0.0
+        if 'pressure_gradient' in cfg['flow']:
+            cfg['flow']['pressure_gradient'] = 0.0
     cfg['time'] = {'scheme': 'IMEX', 'dt': 1e-4, 'dt_update_interval': 0, 'CFL_target': CFL,
                    'dt_max': 10.0, 'dt_min': 1e-9, 'n_steps': 2_000_000_000, 't_max': 1e30}
     cfg['compute'] = {'device': 'cuda', 'precision': precision}
@@ -86,7 +110,7 @@ def case_config(case, n, precision, results_folder, stats=False):
     return cfg
 
 
-def build(case, n, precision, stats=False, quiet=True):
+def build(case, n, precision, stats=False, quiet=True, init='zero'):
     """A ChannelFlow for the case, with output to a temporary folder."""
     import contextlib
     import io
@@ -95,7 +119,7 @@ def build(case, n, precision, stats=False, quiet=True):
     folder = tempfile.mkdtemp(prefix=f'bench_{case}_{n}_', dir=os.environ.get('BENCH_TMP'))
     path = os.path.join(folder, 'config.yaml')
     with open(path, 'w') as f:
-        yaml.safe_dump(case_config(case, n, precision, folder, stats), f)
+        yaml.safe_dump(case_config(case, n, precision, folder, stats, init), f)
     log = io.StringIO()
     with contextlib.redirect_stdout(log) if quiet else contextlib.nullcontext():
         sim = S.ChannelFlow(path)

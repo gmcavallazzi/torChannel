@@ -98,10 +98,16 @@ class Data:
         self.rows = list(last.values())
         # a row whose timing finished but whose optional loop-cost part failed is
         # still a valid timing
+        # valid timing: it finished, the field stayed finite, and the CFL step did not
+        # collapse (a step 20x below the start-up one means the flow was diverging, even
+        # if no NaN had appeared yet)
+        stable = lambda r: (r.get('finite_end', True) and
+                            (r.get('dt_cfl_end') or 0) > 0.05 * r.get('dt_check', r.get('dt', 0)))
         timed = lambda r: ((r.get('status') == 'ok' or (r.get('status') == 'error' and 'ms_per_step' in r))
-                           and r.get('finite_end', True))
+                           and stable(r))
         self.ok = [r for r in self.rows if timed(r) and r.get('mode') == 'time' and not r.get('tag')]
-        self.sentinel = [r for r in self.rows if r.get('tag') and timed(r)]
+        self.sentinel = [r for r in self.rows if r.get('tag') in ('start', 'middle', 'end') and timed(r)]
+        self.turbulent = [r for r in self.rows if r.get('tag') == 'turbulent' and timed(r)]
         self.traffic = {(r['case'], r['precision']): r for r in self.rows
                         if r.get('mode') == 'traffic' and r.get('status') == 'ok'}
         self.failed = [r for r in self.rows if not timed(r) and r.get('mode') == 'time']
@@ -109,13 +115,17 @@ class Data:
         self.ceil = json.load(open(p)) if os.path.exists(p) else None
         self.tel = telemetry.load(d)
         self.cans = read_jsonl(os.path.join(d, 'cans.jsonl'))
-        for r in self.ok:
+        # time step of the developed flow, from the turbulent runs, scaled as 1/N
+        dev = {r['case']: (r['n'], r['dt_cfl_end']) for r in self.turbulent}
+        for r in self.ok + self.turbulent:
             w = telemetry.window(self.tel, r.get('unix_timed_start', 0), r.get('unix_timed_end', 0))
             r.update(w)
             if r.get('power_w'):
                 r['energy_j_per_step'] = r['power_w'] * r['ms_per_step'] / 1e3
-            if r.get('dt_cfl_end'):
-                r['wall_s_per_unit'] = r['ms_per_step'] / 1e3 / r['dt_cfl_end']
+            if r['case'] in dev:
+                n0, dt0 = dev[r['case']]
+                r['dt_developed'] = dt0 * n0 / r['n']
+                r['wall_s_per_unit'] = r['ms_per_step'] / 1e3 / r['dt_developed']
 
     def get(self, case, precision, layer=PRODUCTION_LAYER):
         return sorted((r for r in self.ok if r['case'] == case and r['precision'] == precision
@@ -319,16 +329,13 @@ def fig_telemetry(D, out):
         return None
     t0 = T['unix'][0]
     h = (T['unix'] - t0) / 3600
-    fig, axs = plt.subplots(2, 1, figsize=(11, 4.8), sharex=True, constrained_layout=True)
-    axs[0].plot(h, T['clocks.sm'], lw=0.5, color='#0072B2')
-    axs[0].set(ylabel='SM clock (MHz)', title='GPU during the benchmark')
-    axs[1].plot(h, T['power.draw'], lw=0.5, color='#D55E00')
-    axs[1].set(ylabel='power (W)', xlabel='hours')
+    fig, ax = plt.subplots(figsize=(11, 3), constrained_layout=True)
+    ax.plot(h, T['clocks.sm'], lw=0.5, color='#0072B2')
+    ax.set(ylabel='SM clock (MHz)', xlabel='hours', title='GPU clock during the benchmark')
     for r in D.ok:
         if r.get('unix_timed_start'):
-            for a in axs:
-                a.axvspan((r['unix_timed_start'] - t0) / 3600, (r['unix_timed_end'] - t0) / 3600,
-                          color='0.85', lw=0, zorder=0)
+            ax.axvspan((r['unix_timed_start'] - t0) / 3600, (r['unix_timed_end'] - t0) / 3600,
+                       color='0.85', lw=0, zorder=0)
     return save(fig, out, 'telemetry')
 
 
@@ -352,7 +359,7 @@ def fig_cans(D, out):
 
 def table_main(D, out):
     header = ['case', 'precision', 'grid', 'ms/step', 'ns/pt/step', 'peak GB', 'B/pt',
-              'launch/GPU', 'dt (CFL 0.4)', 'wall s per unit', 'h per 100 units', 'SM MHz', 'J/step']
+              'launch/GPU', 'dt (CFL 0.4)', 'wall s per unit', 'h per 100 units', 'SM MHz']
     rows = []
     for case in CASES:
         for p in PREC_LABEL:
@@ -363,7 +370,7 @@ def table_main(D, out):
                              fmt(r['launch_ms'] / r['complete_ms']), f"{r.get('dt_cfl_end', 0):.2e}",
                              fmt(r.get('wall_s_per_unit')),
                              fmt(r['wall_s_per_unit'] * 100 / 3600 if r.get('wall_s_per_unit') else None),
-                             fmt(r.get('sm_clock_mhz'), 0), fmt(r.get('energy_j_per_step'), 3)])
+                             fmt(r.get('sm_clock_mhz'), 0)])
     write_csv(out, 'main', header, rows)
     return header, rows
 
@@ -438,6 +445,107 @@ def main(d):
     with open(os.path.join(out, 'report.md'), 'w') as f:
         f.write(md)
     print('wrote', os.path.join(out, 'report.md'))
+    write_pdf(out, md)
+
+
+# -- LaTeX version of the Markdown report ---------------------------------------------
+
+def _tex_inline(t):
+    import re
+    out, parts = '', re.split(r'(`[^`]*`)', t)
+    for part in parts:
+        if part.startswith('`') and part.endswith('`') and len(part) > 1:
+            out += r'\texttt{' + _tex_escape(part[1:-1]) + '}'
+            continue
+        x = _tex_escape(part)
+        x = re.sub(r'(\d+)\\\^\{\}(\d+)', r'$\1^{\2}$', x)          # 128^3
+        x = re.sub(r'\*\*(.+?)\*\*', r'\\textbf{\1}', x)
+        x = re.sub(r'\*(.+?)\*', r'\\emph{\1}', x)
+        x = x.replace('u\\_tau', r'$u_\tau$')
+        out += x
+    return out
+
+
+def _tex_escape(t):
+    rep = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$', '#': r'\#',
+           '_': r'\_', '{': r'\{', '}': r'\}', '~': r'\textasciitilde{}', '^': r'\^{}',
+           '|': r'$|$', '<': r'$<$', '>': r'$>$'}
+    return ''.join(rep.get(ch, ch) for ch in t)
+
+
+def md_to_tex(md, title_date=''):
+    """The report's own small Markdown subset -> a standalone LaTeX article."""
+    lines = md.split('\n')
+    out = [r'\documentclass[10pt,a4paper]{article}',
+           r'\usepackage[margin=2cm]{geometry}', r'\usepackage{graphicx,booktabs,longtable,array}',
+           r'\usepackage[hidelinks]{hyperref}', r'\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}',
+           r'\begin{document}']
+    i = 0
+    while i < len(lines):
+        l = lines[i]
+        if l.startswith('# '):
+            out += [r'\begin{center}{\LARGE ' + _tex_inline(l[2:]) + r'}\\[4pt]' + title_date
+                    + r'\end{center}']
+        elif l.startswith('## '):
+            out.append(r'\section*{' + _tex_inline(l[3:]) + '}')
+        elif l.startswith('!['):
+            cap = l[2:l.index('](')]
+            f = l[l.index('](') + 2:-1].replace('.png', '.pdf')
+            out += [r'\begin{figure}[htbp]\centering', r'\includegraphics[width=\textwidth]{' + f + '}',
+                    r'\caption*{' + _tex_inline(cap) + '}', r'\end{figure}']
+            i += 1
+            while i < len(lines) and (not lines[i].strip() or lines[i].startswith('*')):
+                i += 1                                   # the Markdown caption line
+            continue
+        elif l.startswith('|'):
+            rows = []
+            no_header = set(l) <= set('| ')            # '|  |  |': a table without header
+            while i < len(lines) and lines[i].startswith('|'):
+                if not set(lines[i]) <= set('|-: '):
+                    rows.append([c.strip() for c in lines[i].strip().strip('|').split(' | ')])
+                i += 1
+            ncol = max(len(r) for r in rows)
+            wide = any(len(c) > 40 for r in rows for c in r)
+            spec = ('p{0.18\\textwidth}' + 'p{%.2f\\textwidth}' % (0.75 / (ncol - 1)) * (ncol - 1)
+                    if wide else 'l' * ncol)
+            head = None if no_header else rows[0]
+            out += [r'{\small', r'\begin{longtable}{' + spec + '}', r'\toprule']
+            if head:
+                out += [' & '.join(r'\textbf{' + _tex_inline(c) + '}' for c in head) + r' \\',
+                        r'\midrule']
+            for r in rows[1:] if head else rows:
+                out.append(' & '.join(_tex_inline(c) for c in r) + r' \\')
+            out += [r'\bottomrule', r'\end{longtable}}']
+            continue
+        elif l.startswith('```'):
+            i += 1
+            while i < len(lines) and not lines[i].startswith('```'):
+                i += 1
+        elif l.strip():
+            para = [l]
+            while i + 1 < len(lines) and lines[i + 1].strip() and not lines[i + 1].startswith(
+                    ('#', '|', '![', '```')):
+                i += 1
+                para.append(lines[i])
+            out.append(_tex_inline(' '.join(para)) + '\n')
+        i += 1
+    out.append(r'\end{document}')
+    return '\n'.join(out)
+
+
+def write_pdf(out_dir, md):
+    import subprocess
+    tex = os.path.join(out_dir, 'report.tex')
+    with open(tex, 'w') as f:
+        f.write(md_to_tex(md))
+    for _ in range(2):
+        r = subprocess.run(['pdflatex', '-interaction=nonstopmode', 'report.tex'], cwd=out_dir,
+                           capture_output=True, text=True)
+    pdf = os.path.join(out_dir, 'report.pdf')
+    if os.path.exists(pdf):
+        print('wrote', pdf)
+    else:
+        print('WARNING: pdflatex failed, see', os.path.join(out_dir, 'report.log'))
 
 
 def img(f, caption):
@@ -508,8 +616,7 @@ def render(D, figs, tm, tc, tt, te):
                       'friction Reynolds number 500', 'uniform, cubes aligned with the grid', 'WALE']])
     s += ('\nEach case adds one component to the previous one, so the cost of each component can be '
           'read from the difference. Every case runs on N x N x N grids, from 32^3 up to the largest '
-          'that fits in memory, starting from a developed turbulent field, with the time step set by '
-          f'a CFL number of {CFL}. Three precisions are compared: fp64 throughout; *mixed*, with the '
+          'that fits in memory. Three precisions are compared: fp64 throughout; *mixed*, with the '
           'flow fields in fp32 and the pressure solve and all accumulated statistics in fp64; and '
           'fp32.\n\n')
 
@@ -549,8 +656,17 @@ def render(D, figs, tm, tc, tt, te):
     s += ('Each configuration (case, grid, precision, compilation setting) ran in its own process '
           'with nothing else on the machine, in shuffled order. After compilation and 40 warm-up '
           'steps, the time per step is the median of five blocks of back-to-back steps of about one '
-          'second each. Statistics, output and time-step updates were off during the timing; their '
-          'cost in a real run is given in section 8. Memory is the peak allocated by PyTorch.')
+          'second each. Grids taking 0.1 s or more per step had 5 warm-up steps and four blocks of '
+          'five steps, since launch and synchronisation costs are below 1% of such a step. Statistics, output and time-step updates were off during the timing; their '
+          'cost in a real run is given in section 8. Memory is the peak allocated by PyTorch.'
+          '\n\nEvery timing starts from a flow at rest, with every field exactly zero and no '
+          'forcing, so that it stays at rest; the time step is fixed. The work of a step does not '
+          'depend on the values of the fields: every solver is direct, with no iteration to '
+          'convergence, and no part of a step branches or allocates memory according to the data. '
+          'A step on a field at rest therefore performs exactly the operations, memory traffic and '
+          'kernel launches of a step on a turbulent flow, at any grid size and without any risk of '
+          'instability. Section 9 repeats some timings from a developed turbulent field. Power '
+          'draw does depend on the data and is not reported.')
     if len(D.sentinel) >= 2:
         ms = [r['ms_per_step'] for r in D.sentinel]
         s += (f' A reference configuration timed at the start, middle and end of the measurements '
@@ -579,10 +695,11 @@ def render(D, figs, tm, tc, tt, te):
         s += '\n\n'
     s += img(figs['mem'], 'Time per step and peak memory against the number of grid points.')
     s += md_table(*compact_table(D)) + '\n'
-    s += ('*Hours per 100 time units*: wall-clock time to simulate 100 time units at the CFL time '
-          'step of the developed flow, a typical window for converged statistics. The time unit is '
-          'the channel half-height over the bulk velocity for the channel, and h/u_tau for the '
-          'urban case. Every grid size is in report/main.csv.\n\n')
+    s += ('*Hours per 100 time units*: estimated wall-clock time to simulate 100 time units, a '
+          'typical window for converged statistics. The time unit is the channel half-height over '
+          'the bulk velocity for the channel, and h/u_tau for the urban case. The time step is the '
+          f'CFL {CFL} step of the developed turbulent flow, measured at 128^3 (section 9) and '
+          'scaled as 1/N to other grids. Every grid size is in report/main.csv.\n\n')
     prodf = [r for r in D.failed if r.get('layer') == PRODUCTION_LAYER]
     memory = sorted({(r['case'], r['precision'], r['n']) for r in prodf
                      if r.get('status') in ('oom', 'skipped')})
@@ -611,7 +728,7 @@ def render(D, figs, tm, tc, tt, te):
           'poorly; that is where optimisation pays. The utilisation that nvidia-smi reports is the '
           'fraction of time any kernel is running and reads near 100% for an inefficient code as '
           'for an efficient one, so it is not used here.\n\n')
-    s += img(figs['tel'], 'SM clock and power during the measurements; grey: timed sections.')
+    s += img(figs['tel'], 'SM clock during the measurements; grey: timed sections.')
 
     s += '## 7. What compilation and CUDA graphs bring\n\n'
     gains = []
@@ -639,12 +756,16 @@ def render(D, figs, tm, tc, tt, te):
                           'diagnostics_every_200_ms'))] for cs, l in lp])
         s += '\nTimes per step at 128^3, mixed precision, with each task at its usual interval.\n\n'
 
-    if tc[1]:
-        s += '## 9. Do the faster settings change the answer?\n\n'
-        s += ('All configurations of one case and grid start from the same field and take 20 steps '
-              'at the same time step. The table compares the rms of each velocity component and of '
-              'the pressure with fp64 without compilation.\n\n')
-        s += md_table(*tc) + '\n'
+    pairs = [(t, D.one(t['case'], t['n'], t['precision'], t['layer'])) for t in D.turbulent]
+    pairs = [(t, l) for t, l in pairs if l]
+    if pairs:
+        s += '## 9. Flow at rest against turbulent flow\n\n'
+        s += ('The same configurations timed from a developed turbulent field, interpolated onto the '
+              'grid, and from the flow at rest used everywhere else.\n\n')
+        s += md_table(['case', 'grid', 'ms per step, at rest', 'ms per step, turbulent',
+                       'CFL time step, turbulent'],
+                      [[CASE_LABEL[t['case']], f"{t['n']}^3", fmt(l['ms_per_step']),
+                        fmt(t['ms_per_step']), f"{t['dt_cfl_end']:.2e}"] for t, l in pairs]) + '\n'
 
     if figs['cans']:
         s += '## 10. The same channel in CaNS\n\n'

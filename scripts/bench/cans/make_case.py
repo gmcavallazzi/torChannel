@@ -71,9 +71,7 @@ def dt_from_results(bench_dir, n):
         if (r.get('mode') == 'time' and r.get('case') == 'channel-dns' and r.get('n') == n
                 and r.get('precision') == 'float64' and r.get('status') == 'ok'
                 and r.get('layer') == 'compile+graph'):
-            # the CFL step the timing ran at (dt_check, the step of the start-up check,
-            # is too large once the flow has developed)
-            return r['dt_blocks'][-1] if r.get('dt_blocks') else r['dt_cfl_end']
+            return r['dt']                  # the fixed step TorChannel's timing used
     raise SystemExit(f'no channel-dns fp64 row for {n}^3 in {bench_dir}/results.jsonl')
 
 

@@ -15,13 +15,15 @@ larger grids of the same case, precision and layer be skipped.
 Per configuration:
   setup        build and initial projection (s); first step, which includes the
                torch.compile compilation (s)
-  check        after 20 steps from the interpolated field, at a fixed dt shared by
-               every configuration of the same case and size: rms of u, v, w, p and
-               max |div u| -- compared across precisions and layers in the report
+  start        every field zero, fixed dt (see common.py); a few configurations start
+               instead from a developed turbulent field, to show the cost of a step does
+               not depend on the flow
   launch       20 steps one by one: CPU time to issue a step and time until the
                GPU has finished it (CPU-limited when the two are close)
-  throughput   5 blocks of B back-to-back steps (B from 10 to 200, about 1 s a block)
-  dt           the CFL time step at the end (CFL 0.4), for time to solution
+  throughput   5 blocks of B back-to-back steps (B from 10 to 200, about 1 s a block);
+               from 0.1 s a step, 4 blocks of 5 steps
+  dt           the CFL time step at the end; the developed-flow runs give the time step
+               used for time to solution
   memory       peak allocated memory after setup, in the stepping loop
   stages       (some sizes) GPU time of every part of a step
   loop         (some) the cost of the periodic tasks of the real time loop
@@ -50,9 +52,10 @@ MAX_SIZE = {'float64': 640, 'mixed': 768, 'float32': 768}
 PRECISIONS = ('float64', 'mixed', 'float32')
 ABLATION_SIZES = (64, 128, 256)
 STAGE_SIZES = (64, 128, 256)
-REFERENCE_SIZES = (64, 128)
+TURBULENT_SIZES = (128,)
 SENTINEL = {'case': 'urban-les', 'n': 128, 'precision': 'mixed', 'layer': PRODUCTION_LAYER}
 TIMEOUT_S = 3600
+HEAVY_STEP_S = 0.1   # from this time per step, fewer steps are timed (4 blocks of 5)
 LARGE = 384          # above this: run last, in increasing size, with a memory forecast
 # The GB10's memory is shared with the CPU: overshooting it can take the node down
 # rather than raise a clean out-of-memory error, so large grids are only run when
@@ -82,10 +85,11 @@ def plan(sizes=SIZES, quick=False):
                 if layer != PRODUCTION_LAYER:
                     configs.append({'mode': 'time', 'case': case, 'n': n, 'precision': 'mixed',
                                     'layer': layer, 'stages': False, 'loop': False})
-        for n in REFERENCE_SIZES:          # fp64 eager: the reference of the checks
+        for n in TURBULENT_SIZES:          # the same timing from a developed turbulent field
             if n in sizes:
-                configs.append({'mode': 'time', 'case': case, 'n': n, 'precision': 'float64',
-                                'layer': 'eager', 'stages': False, 'loop': False})
+                configs.append({'mode': 'time', 'case': case, 'n': n, 'precision': 'mixed',
+                                'layer': PRODUCTION_LAYER, 'stages': False, 'loop': False,
+                                'init': 'turbulent', 'tag': 'turbulent'})
         for p in ('mixed', 'float64'):
             configs.append({'mode': 'traffic', 'case': case, 'n': 128 if not quick else 32,
                             'precision': p, 'layer': 'eager'})
@@ -133,15 +137,18 @@ def one(out_dir, c):
     folder = None
     try:
         t = time.perf_counter()
-        sim, folder = common.build(c['case'], c['n'], c['precision'], stats=c.get('loop', False))
+        sim, folder = common.build(c['case'], c['n'], c['precision'], stats=c.get('loop', False),
+                                   init=c.get('init', 'zero'))
         torch.cuda.synchronize()
         row['setup_s'] = time.perf_counter() - t
         row['points'] = sim.nx * sim.ny * sim.nz
         row['peak_setup_gb'] = torch.cuda.max_memory_allocated() / 1e9
         torch.cuda.reset_peak_memory_stats()
-        dt0 = sim.compute_cfl_dt()
-        dt = float(f'{dt0:.2g}')                         # shared by every precision/layer
-        row['dt_check'] = dt
+        if c.get('init', 'zero') == 'zero':
+            dt = common.ZERO_DT
+        else:                                            # CFL 0.4 on the starting field, then fixed
+            dt = float(f'{sim.compute_cfl_dt():.2g}')
+        row['dt'] = dt
 
         if c['mode'] == 'traffic':
             import traffic
@@ -153,24 +160,18 @@ def one(out_dir, c):
         stages.step(sim, dt)
         torch.cuda.synchronize()
         row['first_step_s'] = time.perf_counter() - t
-        for _ in range(19):
+        t = time.perf_counter()
+        stages.step(sim, dt)
+        torch.cuda.synchronize()
+        # Heavy grids (>= 0.1 s a step): launch and synchronisation costs are well under 1%
+        # of a step, so 20 timed steps (4 blocks of 5) are enough and save minutes per grid.
+        heavy = time.perf_counter() - t >= HEAVY_STEP_S
+        row['heavy'] = heavy
+        for _ in range(3 if heavy else 18):              # warm-up
             stages.step(sim, dt)
-        nx, ny, nz = sim.nx, sim.ny, sim.nz
-        I = (slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1))
-        rms = lambda f: float(f.double().pow(2).mean().sqrt())
-        from torchannel.utils import compute_divergence
-        div = compute_divergence(sim.u, sim.v, sim.w, nx, ny, nz, sim.dx, sim.dy, sim.dz_f_c)
-        row['check'] = {'u': rms(sim.u[I]), 'v': rms(sim.v[I]), 'w': rms(sim.w[I[0], I[1], 1:nz]),
-                        'p': rms(sim.p[I] - sim.p[I].double().mean()),
-                        'max_div': float(div.abs().max()), 'finite': bool(torch.isfinite(sim.u).all())}
 
-        # From here on the time step follows the flow: re-evaluated (CFL 0.4) before the
-        # launch measurement and before every timed block, outside the timed region. A
-        # field interpolated onto a finer grid develops small scales and its CFL step
-        # can fall by 2-3x over a few hundred steps; a frozen dt then goes unstable.
-        dt = float(sim.compute_cfl_dt())
         launch, complete = [], []
-        for _ in range(20):
+        for _ in range(5 if heavy else 20):
             torch.cuda.synchronize()
             t = time.perf_counter()
             stages.step(sim, dt)
@@ -180,13 +181,14 @@ def one(out_dir, c):
         row['launch_ms'] = 1e3 * statistics.median(launch)
         row['complete_ms'] = 1e3 * statistics.median(complete)
 
-        block = int(min(200, max(10, math.ceil(1.0 / statistics.median(complete)))))
+        if heavy:
+            block, n_blocks = 5, 4
+        else:
+            block, n_blocks = int(min(200, max(10, math.ceil(1.0 / statistics.median(complete))))), 5
         row['block_steps'] = block
         row['unix_timed_start'] = time.time()
-        blocks, dts = [], []
-        for _ in range(5):
-            dt = float(sim.compute_cfl_dt())
-            dts.append(dt)
+        blocks = []
+        for _ in range(n_blocks):
             torch.cuda.synchronize()
             t = time.perf_counter()
             for _ in range(block):
@@ -198,7 +200,6 @@ def one(out_dir, c):
         row['ms_per_step'] = statistics.median(blocks)
         row['ns_per_point_step'] = 1e6 * row['ms_per_step'] / row['points']
         row['peak_step_gb'] = torch.cuda.max_memory_allocated() / 1e9
-        row['dt_blocks'] = dts
         row['dt_cfl_end'] = float(sim.compute_cfl_dt())
         row['finite_end'] = bool(torch.isfinite(sim.u).all())
         if not row['finite_end']:
