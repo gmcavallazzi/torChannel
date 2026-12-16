@@ -73,6 +73,9 @@ def profiles(runs, labels, out, ref=None, ref_label=''):
     if ref is not None:
         for name, i in REF.items():
             ax[i].plot(ref[name + '_x'], ref[name + '_z'], color='k', lw=2.2, label=ref_label)
+        if 'U_32_x' in ref.files:   # the same DNS at h/32: how much of a gap is grid alone
+            ax[0].plot(ref['U_32_x'], ref['U_32_z'], color='k', lw=1.2, ls='--',
+                       label=ref_label.split(',')[0] + r', $h/32$')
     for d, lab, c in zip(runs, labels, COLORS):
         for a, (z, f) in zip(ax, curves(d)):
             a.plot(f, z, color=c, lw=1.6, label=lab)

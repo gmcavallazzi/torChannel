@@ -491,6 +491,12 @@ class ChannelFlow:
         self._f_prev_used = None
         self._f_applied = None
 
+        # 0-D device scalars the step reuses, refreshed with fill_(). Building them
+        # with torch.as_tensor(x, device=cuda) every step is a blocking host->device
+        # copy: the CPU waits for the GPU queue to drain and cannot run ahead.
+        self._dt_t = torch.zeros((), device=self.device, dtype=torch.float64)
+        self._gain_t = torch.zeros((), device=self.device, dtype=torch.float64)
+
         self._pgraph = None
         self._pg_cudagraph = (os.environ.get("TORCHANNEL_POISSON_CUDAGRAPH", "0") == "1"
                               and self.device.type == 'cuda'
@@ -1094,7 +1100,7 @@ class ChannelFlow:
         # would recompile every time the adaptive dt changes; tensor values are
         # not guarded, so a varying dt reuses the compiled kernels. Defined here
         # rather than below because the pressure-gradient step also needs it.
-        dt_t = torch.as_tensor(dt, device=self.device, dtype=torch.float64)
+        dt_t = self._dt_t.fill_(dt)
 
         # ---- INCREMENTAL PRESSURE CORRECTION: carry grad(p^n) here ----------
         # Without this the scheme is Chorin's NON-incremental projection, which
@@ -1138,7 +1144,8 @@ class ChannelFlow:
         self.apply_bc_uvw()  # Fused boundary conditions
 
         if self.obstacles is not None:
-            self.obstacles.implicit_diffusion(self.u, self.v, self.w, lap_n, dt_t, self.nu)
+            self.obstacles.implicit_diffusion(self.u, self.v, self.w, lap_n, dt_t, self.nu,
+                                              dt_value=dt)
         else:
             self.u = solve_implicit_diffusion_u(self.u, dt_t, self.nx, self.ny, self.nz,
                                                 self.dz_c_c, self.dz_f_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
@@ -1157,8 +1164,7 @@ class ChannelFlow:
                 ramp = min(1.0, (self.current_step - self.initial_step) / self.canopy_ramp)
             else:
                 ramp = 1.0
-            gain_t = torch.as_tensor(self.canopy_alpha * ramp, device=self.device,
-                                     dtype=torch.float64)
+            gain_t = self._gain_t.fill_(self.canopy_alpha * ramp)
             self.canopy_drag = self.canopy.apply_forcing(self.u, self.v, self.w, dt_t, gain_t)
 
         # ---- CONSTANT MASS FLUX, ENFORCED EXACTLY (CaNS convention) --------

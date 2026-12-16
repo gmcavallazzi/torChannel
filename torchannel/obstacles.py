@@ -40,7 +40,7 @@ import os
 import numpy as np
 import torch
 
-from torchannel.tridiag import pcr_solve
+from torchannel.tridiag import pcr_solve, thomas_factor, thomas_solve, use_thomas
 
 
 def masked_z_laplacian(f, fluid, lower, upper, diag):
@@ -67,9 +67,21 @@ def masked_implicit_solve(f, fluid, lower, upper, diag, alpha):
     return x.reshape(f.shape)
 
 
+def masked_matrix(fluid, lower, upper, diag, alpha):
+    """Diagonals of (1 - alpha L): identity rows on solid nodes."""
+    return -alpha * lower * fluid, 1.0 + alpha * diag * fluid, -alpha * upper * fluid
+
+
+def masked_rhs(f, lap, fluid, alpha):
+    """Crank-Nicolson right-hand side, zero on solid nodes."""
+    return (f + alpha * lap) * fluid
+
+
 if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     masked_z_laplacian = torch.compile(masked_z_laplacian)
     masked_implicit_solve = torch.compile(masked_implicit_solve)
+    masked_matrix = torch.compile(masked_matrix)
+    masked_rhs = torch.compile(masked_rhs)
 
 
 class Obstacles:
@@ -287,11 +299,26 @@ class Obstacles:
         return [masked_z_laplacian(f, *self._cn[name])
                 for f, name in zip(self._interior(u, v, w), 'uvw')]
 
-    def implicit_diffusion(self, u, v, w, lap_n, dt, nu):
-        """Crank-Nicolson update, in place: (1 - aL) u = u* + aL u^n."""
+    def implicit_diffusion(self, u, v, w, lap_n, dt, nu, dt_value=None):
+        """Crank-Nicolson update, in place: (1 - aL) u = u* + aL u^n.
+
+        On a GPU the Thomas factors of the three matrices are kept while dt does
+        not change; pass dt_value, a plain float, to let them be reused (dt itself
+        may be a device tensor, and comparing it would stall the CPU). Without
+        dt_value they are rebuilt on every call."""
         a = 0.5 * dt * nu
-        for f, lap, name in zip(self._interior(u, v, w), lap_n, 'uvw'):
-            f.copy_(masked_implicit_solve(f + a * lap, *self._cn[name], a))
+        fields = self._interior(u, v, w)
+        if not use_thomas(fields[0]):
+            for f, lap, name in zip(fields, lap_n, 'uvw'):
+                f.copy_(masked_implicit_solve(f + a * lap, *self._cn[name], a))
+            return
+        key = None if dt_value is None else (float(dt_value), float(nu))
+        if key is None or key != getattr(self, '_factor_key', None):
+            self._factors = {name: thomas_factor(*masked_matrix(*self._cn[name], a))
+                             for name in 'uvw'}
+            self._factor_key = key
+        for f, lap, name in zip(fields, lap_n, 'uvw'):
+            thomas_solve(self._factors[name], masked_rhs(f, lap, self._cn[name][0], a), out=f)
 
     def add_uniform(self, u, du):
         """Shift u by du on FLUID nodes only (body force)."""

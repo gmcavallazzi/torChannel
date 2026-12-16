@@ -43,6 +43,8 @@ The local GPU (NVIDIA GB10) cannot NVRTC-compile the legacy TorchScript fuser, s
 - `TORCHANNEL_COMPILE=1` — torch.compile (Inductor/Triton) on the hot kernels (needs `CC=gcc`)
 - `TORCHANNEL_POISSON_CUDAGRAPH=1` — CUDA-graph capture of the FFT-Poisson solve
 
+`CC=gcc` is needed even without `TORCHANNEL_COMPILE`: the Triton Thomas kernels (`tridiag.py`) build a launcher stub with `$CC`, and the HPC SDK's `nvc` rejects its flags. Never write a Python number into a CUDA tensor in the time loop (`x[0] = 0.0`, `torch.as_tensor(dt, device=cuda)`): it is a blocking copy that stalls the CPU until the GPU drains — use `fill_()`/`zero_()` on a persistent tensor (see `docs/PROFILING_GB10.md`).
+
 ## Architecture
 
 **Layout**: the solver lives in the `torchannel/` package. Top-level `solver.py`, `utils.py` etc. are back-compat shims that rebind `sys.modules`, so `import solver` and `import torchannel.solver` are the SAME module object — the ~60 legacy scripts in `tests/` keep working unchanged.
@@ -52,7 +54,7 @@ The local GPU (NVIDIA GB10) cannot NVRTC-compile the legacy TorchScript fuser, s
 **Core modules**:
 - `solver.py` — `ChannelFlow`: time-stepping loop, restart logic, adaptive dt (CFL), exact bulk-velocity forcing, fused BC kernel. Valid `time.scheme` values: `"IMEX"` (production; AB2 advection + xy-diffusion, Crank–Nicolson implicit z-diffusion), `"FE"` (fully explicit Forward Euler with instantaneous bulk-velocity correction — testing/small cases only), `"RK3"` (NotImplementedError placeholder). There is no standalone "AB2" scheme.
 - `operators.py` — staggered-grid advection/diffusion, implicit z-diffusion tridiagonal solves, fused kernels (`compute_momentum_rhs_fused_imex` is the one used by IMEX), fused CFL
-- `tridiag.py` — batched parallel-cyclic-reduction tridiagonal solver (used by the implicit diffusion)
+- `tridiag.py` — batched tridiagonal solvers for the implicit z-diffusion: Thomas as two Triton kernels on CUDA (factor + solve, per-column or shared coefficients, any strides; obstacles keep the factors while dt is unchanged), PCR as the CPU / no-Triton fallback and test reference. `TORCHANNEL_TRIDIAG=pcr` forces PCR. A Triton build failure falls back to PCR with ONE warning — on the GB10 that means `CC` was not `gcc`
 - `projection_fft.py` — FFT (x,y) + Thomas (z) Poisson solver; modified wavenumbers; Neumann pressure BCs at both walls; singular (0,0) mode pinned
 - `projection.py` — dense direct Poisson solver (small grids/testing only) + `project_velocity`
 - `initflow.py` — init: `parabolic`, `uniform`, `vortices` (+ random perturbations), restart from file, and `interpolate` (staggered-aware trilinear regrid of a saved field from a DIFFERENT grid/domain — treated as a FRESH start: time resets, field rescaled to `U_bulk`)

@@ -1,5 +1,5 @@
 import torch
-from torchannel.tridiag import pcr_solve
+from torchannel.tridiag import tridiagonal_solve
 
 """
 Staggered grid operators for incompressible Navier-Stokes equations.
@@ -360,16 +360,17 @@ def diffusion_xy_w(w: torch.Tensor, nx: int, ny: int, nz: int,
     return diff_w
 
 
+@torch.jit.ignore
+@torch.compiler.disable
 def solve_tridiagonal_batch(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
                              d: torch.Tensor) -> torch.Tensor:
     """
-    Solve batched tridiagonal systems via parallel cyclic reduction (see
-    tridiag.pcr_solve). a, b, c are 1-D (n,), shared across the batch; d is
-    (batch, n). PCR replaces the old serial Thomas sweep (~2n sequential kernel
-    launches) with ~log2(n) vectorized steps — a large win on GPUs without the
-    JIT fuser (GB10/sm_121). a[0] and c[n-1] are ignored.
+    Solve batched tridiagonal systems (see tridiag.tridiagonal_solve): one Triton
+    Thomas sweep per column on a GPU, parallel cyclic reduction elsewhere. a, b, c
+    are 1-D (n,), shared across the batch; d is (batch, n). a[0] and c[n-1] are
+    ignored. Left out of TorchScript and torch.compile: it launches its own kernels.
     """
-    return pcr_solve(a, b, c, d)
+    return tridiagonal_solve(a, b, c, d)
 
 
 @torch.jit.script
@@ -412,7 +413,7 @@ def solve_implicit_diffusion_u(u: torch.Tensor, dt: float, nx: int, ny: int, nz:
     # Bottom boundary (k=0): u[0] = -u[1] (no-slip at z=0)
     # The ghost cell u[0] is eliminated: u[0] = -u[1]
     # This modifies only the diagonal coefficient, upper coupling stays the same
-    a[0] = 0.0  # No coupling to point below (it's been eliminated)
+    a[0].zero_()  # No coupling to point below (it's been eliminated)
     b[0] = coeff_center[0] - coeff_lower[0]  # Modified diagonal: adds 2*coeff_lower effect
     # c[0] remains unchanged (coeff_upper[0])
 
@@ -429,7 +430,7 @@ def solve_implicit_diffusion_u(u: torch.Tensor, dt: float, nx: int, ny: int, nz:
         # Ghost cell u[nz] is eliminated: u[nz] = -u[nz-1]
         b[nz-1] = coeff_center[nz-1] - coeff_upper[nz-1]
         
-    c[nz-1] = 0.0  # No coupling to point above (it's been eliminated)
+    c[nz-1].zero_()  # No coupling to point above (it's been eliminated)
 
     # RHS: u at current time step
     # Shape: (nx, ny, nz)
@@ -500,7 +501,7 @@ def solve_implicit_diffusion_v(v: torch.Tensor, dt: float, nx: int, ny: int, nz:
     c = coeff_upper.clone()
 
     # Bottom boundary (k=0): v[0] = -v[1] (no-slip at z=0)
-    a[0] = 0.0
+    a[0].zero_()
     b[0] = coeff_center[0] - coeff_lower[0]
     # c[0] unchanged
 
@@ -512,7 +513,7 @@ def solve_implicit_diffusion_v(v: torch.Tensor, dt: float, nx: int, ny: int, nz:
         # No-slip: v[nz] = -v[nz-1] (Dirichlet BC: v = 0)
         b[nz-1] = coeff_center[nz-1] - coeff_upper[nz-1]
         
-    c[nz-1] = 0.0
+    c[nz-1].zero_()
 
     # RHS: v at current time step
     d = v[1:nx+1, 1:ny+1, 1:nz+1].clone()
@@ -585,8 +586,11 @@ def solve_implicit_diffusion_w(w: torch.Tensor, dt: float, nx: int, ny: int, nz:
 
     # Dirichlet walls: w[0] and w[nz] are known, so their coupling moves to the RHS
     # (see below). They are zero unless wall blowing/suction is imposed.
-    a[0] = 0.0
-    c[n_interior-1] = 0.0
+    # zero_(), never `= 0.0`: assigning a Python number into a CUDA tensor is a
+    # blocking host->device copy that stalls the CPU until the GPU queue drains
+    # (docs/PROFILING_GB10.md). Same in solve_implicit_diffusion_u/v.
+    a[0].zero_()
+    c[n_interior-1].zero_()
 
     # RHS: w at current time step
     W = w[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+1), faces 0..nz (walls at 0, nz)
