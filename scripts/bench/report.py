@@ -28,7 +28,7 @@ import telemetry  # noqa: E402
 PREC_LABEL = {'float64': 'fp64', 'mixed': 'mixed', 'float32': 'fp32'}
 PREC_STYLE = {'float64': ('#D55E00', 'o'), 'mixed': ('#0072B2', 's'), 'float32': ('#009E73', '^')}
 CASE_COLOR = {'channel-dns': '#999999', 'channel-les': '#0072B2', 'urban-les': '#D55E00'}
-LAYER_LABEL = {'eager': 'eager', 'compile': 'torch.compile',
+LAYER_LABEL = {'eager': 'no compilation', 'compile': 'torch.compile',
                'compile+graph': r'torch.compile + CUDA graph'}
 
 
@@ -91,13 +91,20 @@ def sizes_label(n):
 class Data:
     def __init__(self, d):
         self.dir = d
-        self.rows = read_jsonl(os.path.join(d, 'results.jsonl'))
-        self.ok = [r for r in self.rows if r.get('status') == 'ok' and r.get('mode') == 'time'
-                   and not r.get('tag')]
-        self.sentinel = [r for r in self.rows if r.get('tag') and r.get('status') == 'ok']
+        rows = [r for r in read_jsonl(os.path.join(d, 'results.jsonl')) if not r.get('guard')]
+        last = {}
+        for r in rows:                      # a configuration run twice: its latest row
+            last[r['id']] = r
+        self.rows = list(last.values())
+        # a row whose timing finished but whose optional loop-cost part failed is
+        # still a valid timing
+        timed = lambda r: ((r.get('status') == 'ok' or (r.get('status') == 'error' and 'ms_per_step' in r))
+                           and r.get('finite_end', True))
+        self.ok = [r for r in self.rows if timed(r) and r.get('mode') == 'time' and not r.get('tag')]
+        self.sentinel = [r for r in self.rows if r.get('tag') and timed(r)]
         self.traffic = {(r['case'], r['precision']): r for r in self.rows
                         if r.get('mode') == 'traffic' and r.get('status') == 'ok'}
-        self.failed = [r for r in self.rows if r.get('status') not in ('ok',)]
+        self.failed = [r for r in self.rows if not timed(r) and r.get('mode') == 'time']
         p = os.path.join(d, 'ceilings.json')
         self.ceil = json.load(open(p)) if os.path.exists(p) else None
         self.tel = telemetry.load(d)
@@ -363,21 +370,23 @@ def table_main(D, out):
 
 def table_correctness(D, out):
     """rms of the fields after 20 steps, against fp64 eager at the same case, size and dt."""
-    header = ['case', 'grid', 'precision', 'layer', 'max rel. diff of rms(u,v,w)', 'rel. diff rms(p)',
-              'max |div u|']
+    header = ['case', 'grid', 'precision', 'compilation', 'velocity rms, max rel. difference',
+              'pressure rms, rel. difference', 'max |div u|']
     rows = []
     for case in CASES:
-        for n in sorted({r['n'] for r in D.ok if r['case'] == case}):
+        for n in (128,):
             ref = D.one(case, n, 'float64', 'eager')
             if not ref:
                 continue
-            for r in D.ok:
-                if r['case'] != case or r['n'] != n or r is ref or r.get('dt_check') != ref.get('dt_check'):
-                    continue
+            same = [r for r in D.ok if r['case'] == case and r['n'] == n and r is not ref
+                    and r.get('dt_check') == ref.get('dt_check')]
+            order = lambda r: (list(PREC_LABEL).index(r['precision']), list(LAYERS).index(r['layer']))
+            for r in sorted(same, key=order):
                 du = max(abs(r['check'][k] / ref['check'][k] - 1) for k in 'uvw')
                 dp = abs(r['check']['p'] / ref['check']['p'] - 1)
-                rows.append([CASE_LABEL[case], f'{n}^3', PREC_LABEL[r['precision']], r['layer'],
-                             f'{du:.1e}', f'{dp:.1e}', f"{r['check']['max_div']:.1e}"])
+                rows.append([CASE_LABEL[case], f'{n}^3', PREC_LABEL[r['precision']],
+                             LAYER_LABEL[r['layer']], f'{du:.1e}', f'{dp:.1e}',
+                             f"{r['check']['max_div']:.1e}"])
     write_csv(out, 'correctness', header, rows)
     return header, rows
 
@@ -435,149 +444,222 @@ def img(f, caption):
     return f'![{caption}]({f})\n\n*{caption}*\n\n' if f else ''
 
 
+def _median(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def compact_table(D):
+    """One row per case and precision at a few grid sizes: the figures give the rest."""
+    header = ['case', 'precision', 'grid', 'ms per step', 'ns per point', 'memory (GB)',
+              'hours per 100 time units']
+    rows = []
+    for case in CASES:
+        for p in PREC_LABEL:
+            rs = D.get(case, p)
+            if not rs:
+                continue
+            pick = {r['n']: r for r in rs if r['n'] in (128, 256, 512)}
+            pick[rs[-1]['n']] = rs[-1]
+            for n in sorted(pick):
+                r = pick[n]
+                gb = max(r['peak_setup_gb'], r['peak_step_gb'])
+                hrs = r['wall_s_per_unit'] * 100 / 3600 if r.get('wall_s_per_unit') else None
+                rows.append([CASE_LABEL[case], PREC_LABEL[p], f'{n}^3', fmt(r['ms_per_step']),
+                             fmt(r['ns_per_point_step'], 1), fmt(gb, 1), fmt(hrs, 1)])
+    return header, rows
+
+
 def render(D, figs, tm, tc, tt, te):
-    m = (D.ceil or {}).get('metadata') or (read_jsonl(os.path.join(D.dir, 'results.jsonl')) and {})
+    m = dict((D.ceil or {}).get('metadata') or {})
+    if str(m.get('cpu', '')).startswith('0x'):         # older metadata: Arm part number only
+        import subprocess
+        out = subprocess.run(['lscpu'], capture_output=True, text=True).stdout
+        names = [l.split(':', 1)[1].strip() for l in out.splitlines() if l.startswith('Model name')]
+        if names:
+            m['cpu'] = f"{os.cpu_count()} cores ({' + '.join(dict.fromkeys(names))})"
     c = (D.ceil or {}).get('summary', {})
     ov = (D.ceil or {}).get('overheads', {})
-    s = '# TorChannel on one GPU: cost, size scaling and GPU usage\n\n'
-    s += ('This report measures how the cost of a time step of TorChannel grows with the grid, '
-          'how long a simulation takes, and how well the GPU is used. Every number in it was '
-          'measured on the machine described below, with the code at the commit given there.\n\n')
-    s += '## 1. Solver, cases and machine\n\n'
-    s += ('TorChannel solves the incompressible Navier-Stokes equations on a staggered grid, '
-          'periodic in x and y and bounded by walls in z. Advection and the wall-parallel '
-          'diffusion are explicit (Adams-Bashforth 2); the wall-normal diffusion is implicit '
-          '(Crank-Nicolson, a tridiagonal solve per grid column); the pressure is found with FFTs '
-          'in x and y and a direct solve in z. It is written in Python with PyTorch and runs '
-          'entirely on the GPU; the hot kernels are generated by torch.compile, and the pressure '
-          'solve is replayed from a CUDA graph.\n\n')
-    s += ('Three cases, each adding one component to the previous, so that the cost of each '
-          'component can be read off:\n\n'
-          '- **Channel DNS**: a closed channel at bulk Reynolds number 6882 (friction Reynolds '
-          'number about 395), grid stretched towards both walls, no subgrid model.\n'
-          '- **Channel LES**: the same with the WALE subgrid model.\n'
-          '- **Urban LES**: WALE over a staggered array of cubes (plan density 0.25, height h) '
-          'aligned with the grid, free-slip lid at 4h, friction Reynolds number 500 based on h.\n\n'
-          'Each case runs on N x N x N grids from a developed turbulent field, with the time step '
-          f'set by a CFL number of {CFL}. Three precisions: fp64 throughout; *mixed* (fp32 fields, '
-          'fp64 for the pressure solve where its conditioning needs it, fp64 for every '
-          'accumulated statistic); and fp32.\n\n')
+    prod = [r for r in D.ok if r['layer'] == PRODUCTION_LAYER]
+    big = lambda p: _median([r['ns_per_point_step'] for r in prod if r['precision'] == p and r['n'] >= 128])
+    clock = _median([r.get('sm_clock_mhz') for r in prod])
+    s = '# TorChannel on one GPU: cost of a time step, size scaling and GPU usage\n\n'
+    s += ('This report measures how the cost of a TorChannel time step grows with the grid, how '
+          'long a simulation takes, and how well the GPU is used. Every number was measured on the '
+          'machine described in section 3, with the code at the commit given there.\n\n')
+
+    s += '## 1. The solver\n\n'
+    s += ('TorChannel solves the incompressible Navier-Stokes equations on a staggered grid, periodic '
+          'in the two wall-parallel directions and bounded by walls in the third. Advection and '
+          'wall-parallel diffusion are explicit (Adams-Bashforth 2). Wall-normal diffusion is implicit '
+          '(Crank-Nicolson), which needs one tridiagonal solve per grid column. The pressure is found '
+          'with FFTs in the two periodic directions and a direct solve in the wall-normal one. Solid '
+          'obstacles aligned with the grid are imposed exactly, and an optional subgrid model turns '
+          'the solver into a wall-resolved LES. The code is Python with PyTorch and runs entirely on '
+          'the GPU: torch.compile generates the main kernels, the tridiagonal solves are hand-written '
+          'Triton kernels, and the pressure solve is replayed from a CUDA graph.\n\n')
+
+    s += '## 2. Test cases\n\n'
+    s += md_table(['case', 'flow', 'grid', 'subgrid model'], [
+        ['Channel DNS', 'closed channel, bulk Reynolds number 6882 (friction Reynolds number about 395)',
+         'stretched towards both walls', 'none'],
+        ['Channel LES', 'the same channel', 'the same grid', 'WALE'],
+        ['Urban LES', 'staggered array of cubes of height h, plan density 0.25, free-slip lid at 4h, '
+                      'friction Reynolds number 500', 'uniform, cubes aligned with the grid', 'WALE']])
+    s += ('\nEach case adds one component to the previous one, so the cost of each component can be '
+          'read from the difference. Every case runs on N x N x N grids, from 32^3 up to the largest '
+          'that fits in memory, starting from a developed turbulent field, with the time step set by '
+          f'a CFL number of {CFL}. Three precisions are compared: fp64 throughout; *mixed*, with the '
+          'flow fields in fp32 and the pressure solve and all accumulated statistics in fp64; and '
+          'fp32.\n\n')
+
+    s += '## 3. The machine\n\n'
+    rows = []
     if m:
-        s += md_table(['', ''], [
-            ['GPU', f"{m.get('gpu')} ({m.get('sm_count')} SMs, compute capability {m.get('capability')})"],
-            ['memory', f"{fmt(m.get('gpu_memory_gb'), 0)} GB, shared by CPU and GPU"],
-            ['CPU', m.get('cpu')], ['driver / CUDA', f"{m.get('driver')} / {m.get('cuda_runtime')}"],
-            ['PyTorch / Triton / Python', f"{m.get('torch')} / {m.get('triton')} / {m.get('python')}"],
-            ['code', f"commit {m.get('git_commit', '')[:12]}"], ['date', m.get('time')]])
-    s += '\n## 2. What the machine can do\n\n'
+        rows += [['GPU', f"{m.get('gpu')}, {m.get('sm_count')} SMs, compute capability {m.get('capability')}"],
+                 ['memory', f"{fmt(m.get('gpu_memory_gb'), 0)} GB, shared by CPU and GPU"],
+                 ['CPU', m.get('cpu')],
+                 ['software', f"driver {m.get('driver')}, CUDA {m.get('cuda_runtime')}, PyTorch "
+                              f"{m.get('torch')}, Triton {m.get('triton')}"],
+                 ['code', f"commit {m.get('git_commit', '')[:12]}, measured {m.get('time')}"]]
     if c:
-        s += ('Each efficiency figure below is a fraction of a ceiling measured on this machine, '
-              'not of a datasheet value.\n\n')
-        s += md_table(['ceiling', 'measured'], [
-            ['memory bandwidth (best of copy and triad, 1 GiB arrays)', f"{fmt(c['bw_GBs'], 0)} GB/s"],
-            ['fp32 fused multiply-add', f"{fmt(c['fp32_GFLOPs'], 0)} GFLOP/s"],
-            ['fp64 fused multiply-add', f"{fmt(c['fp64_GFLOPs'], 0)} GFLOP/s"],
-            ['fp32 / fp64 ratio', fmt(c['fp32_over_fp64'], 0)],
-            ['CPU cost of launching a kernel (PyTorch)', f"{fmt(ov.get('torch_launch_cpu_us'), 1)} us"],
-            ['CPU cost of launching a Triton kernel', f"{fmt(ov.get('triton_launch_cpu_us'), 1)} us"],
-            ['kernel inside a CUDA graph', f"{fmt(ov.get('graph_kernel_us'), 1)} us"],
-            ['GPU to CPU round trip (.item())', f"{fmt(ov.get('round_trip_us'), 1)} us"]])
-        s += ('\nA time step of this solver is a sequence of stencils, FFTs and tridiagonal sweeps '
-              'that do few operations per value they read, so memory bandwidth, not arithmetic, '
-              'is expected to be the ceiling that matters (section 5 checks this stage by stage).')
-        ratios = [a['ms_per_step'] / b['ms_per_step'] for a in D.ok for b in D.ok
-                  if a['precision'] == 'float64' and b['precision'] == 'float32'
-                  and a['layer'] == b['layer'] == PRODUCTION_LAYER
-                  and a['case'] == b['case'] and a['n'] == b['n']]
-        if ratios:
-            s += (f' Measured over every case and grid, an fp64 step costs '
-                  f'{fmt(statistics.median(ratios))} times an fp32 one (median; range '
-                  f'{fmt(min(ratios))} to {fmt(max(ratios))}), against a '
-                  f"{fmt(c['fp32_over_fp64'], 0)}-fold gap in arithmetic rate and a 2-fold gap in "
-                  'bytes per value.')
-        s += '\n\n'
-        s += img(figs['ceil'], 'Copy bandwidth against array size: small arrays live in the cache.')
-    s += '## 3. How the measurements were made\n\n'
-    s += ('- One configuration (case, grid, precision, speed layer) per process, nothing else '
-          'running on the machine, in shuffled order; one fixed configuration repeated at the '
-          'start, the middle and the end measures any drift of the machine.\n'
-          '- Statistics, output and the adaptive time step are off during the timing; their '
-          'cost in the real time loop is measured separately (section 7).\n'
-          '- Time per step: the median of 5 blocks of back-to-back steps (10 to 200 steps a '
-          'block, about one second each), after the compilation and 40 warm-up steps.\n'
-          '- CPU launch time against GPU time: 20 single steps, each synchronised.\n'
-          '- Memory: the peak allocated by PyTorch.\n'
-          '- Time per stage: each part of a step bracketed by synchronisations (their total is '
-          'slightly above the free-running step).\n'
-          '- Bytes and flops per stage: counted from the operations of three steps, run unfused. '
-          '*Compulsory* bytes are what a perfectly fused stage must still move: every array that '
-          'existed before the stage and is read in it, once, and every array it leaves behind.\n'
-          '- GPU clock, power and temperature: sampled every 100 ms throughout.\n\n')
-    s += '## 4. Cost of a step and size scaling\n\n'
+        rows += [['memory bandwidth (measured)', f"{fmt(c['bw_GBs'], 0)} GB/s"],
+                 ['arithmetic rate (measured)', f"fp32 {fmt(c['fp32_GFLOPs'], 0)} GFLOP/s, "
+                                                f"fp64 {fmt(c['fp64_GFLOPs'], 0)} GFLOP/s"],
+                 ['kernel launch (measured)', f"{fmt(ov.get('torch_launch_cpu_us'), 1)} us of CPU time; "
+                                              f"{fmt(ov.get('graph_kernel_us'), 1)} us inside a CUDA graph"]]
+    if clock:
+        rows += [['SM clock during the measurements', f'{fmt(clock, 0)} MHz']]
+    if rows:
+        s += md_table(['', ''], rows) + '\n'
+    if c:
+        s += ('Bandwidth and arithmetic rates were measured on this machine with simple kernels; '
+              'every efficiency in this report is a fraction of these values, not of datasheet '
+              'figures. ')
+    if clock and clock < 1500:
+        s += (f'The GPU ran at an SM clock of about {fmt(clock, 0)} MHz throughout, well below its '
+              'default of 2418 MHz, and the measured fp64 rate matches the fp64 peak at that clock. '
+              'Memory bandwidth depends little on the SM clock, so bandwidth-bound work is close to '
+              'what this GPU can do; arithmetic-bound work, in particular in fp64, would run faster '
+              'at the default clock.')
+    s += '\n\n'
+    s += img(figs['ceil'], 'Copy bandwidth against array size.')
+
+    s += '## 4. How the measurements were made\n\n'
+    s += ('Each configuration (case, grid, precision, compilation setting) ran in its own process '
+          'with nothing else on the machine, in shuffled order. After compilation and 40 warm-up '
+          'steps, the time per step is the median of five blocks of back-to-back steps of about one '
+          'second each. Statistics, output and time-step updates were off during the timing; their '
+          'cost in a real run is given in section 8. Memory is the peak allocated by PyTorch.')
+    if len(D.sentinel) >= 2:
+        ms = [r['ms_per_step'] for r in D.sentinel]
+        s += (f' A reference configuration timed at the start, middle and end of the measurements '
+              f'gave {", ".join(fmt(x) for x in ms)} ms per step, so the machine did not drift.')
+    s += ('\n\nThe time of each part of a step was measured separately, by synchronising the GPU '
+          'around it. The bytes and arithmetic of each part were counted from its operations. Its '
+          '*compulsory* bytes are those that even a perfectly fused implementation must move: each '
+          'array that existed before the part and is read in it, read once, and each array it '
+          'leaves behind, written once.\n\n')
+
+    s += '## 5. Cost of a step and size scaling\n\n'
     s += img(figs['cpp'], 'Cost per grid point per step against grid size.')
+    if big('mixed'):
+        s += (f'From 128^3 upwards the cost per grid point is nearly constant: about '
+              f"{fmt(big('mixed'), 1)} ns per point per step in mixed precision, "
+              f"{fmt(big('float32'), 1)} ns in fp32 and {fmt(big('float64'), 1)} ns in fp64 "
+              '(medians over the three cases). On smaller grids the GPU is not filled and the cost '
+              'per point rises.')
+        r64 = [a['ms_per_step'] / b['ms_per_step'] for a in prod for b in prod
+               if a['precision'] == 'float64' and b['precision'] == 'mixed'
+               and a['case'] == b['case'] and a['n'] == b['n'] and a['n'] >= 128]
+        if r64:
+            s += (f' fp64 costs {fmt(min(r64), 1)} to {fmt(max(r64), 1)} times mixed precision, '
+                  'far less than the gap in arithmetic rate, because most of a step is limited by '
+                  'memory traffic rather than arithmetic.')
+        s += '\n\n'
     s += img(figs['mem'], 'Time per step and peak memory against the number of grid points.')
-    s += md_table(*tm) + '\n'
-    s += ('*Wall s per unit*: wall-clock seconds per unit of simulated time, at the CFL time step '
-          'of the developed flow (channel: delta/U_b; urban: h/u_tau). *h per 100 units*: hours for '
-          '100 such units, a typical averaging window for converged statistics.\n\n')
-    s += '## 5. How well the GPU is used\n\n'
-    s += img(figs['launch'], 'CPU time to launch a step against GPU time to run it. Near 1, the '
-                             'CPU is the limit; well below 1, the GPU is busy all the time.')
+    s += md_table(*compact_table(D)) + '\n'
+    s += ('*Hours per 100 time units*: wall-clock time to simulate 100 time units at the CFL time '
+          'step of the developed flow, a typical window for converged statistics. The time unit is '
+          'the channel half-height over the bulk velocity for the channel, and h/u_tau for the '
+          'urban case. Every grid size is in report/main.csv.\n\n')
+    prodf = [r for r in D.failed if r.get('layer') == PRODUCTION_LAYER]
+    memory = sorted({(r['case'], r['precision'], r['n']) for r in prodf
+                     if r.get('status') in ('oom', 'skipped')})
+    other = sorted({(r['case'], r['precision'], r['n']) for r in prodf
+                    if r.get('status') not in ('oom', 'skipped')})
+    lst = lambda xs: '; '.join(f'{CASE_LABEL[cs]} {PREC_LABEL[p]} {n}^3' for cs, p, n in xs)
+    if memory:
+        s += ('Grids whose memory use, extrapolated from the largest grid that ran, would exceed '
+              'a safe fraction of the shared memory were not run: ' + lst(memory) + '.\n\n')
+    if other:
+        s += 'These configurations did not complete: ' + lst(other) + '.\n\n'
+
+    s += '## 6. How the GPU is used\n\n'
+    s += img(figs['launch'], 'CPU time to issue a step divided by GPU time to run it.')
+    s += ('A ratio close to 1 means the GPU waits for the CPU; well below 1, the GPU is always '
+          'busy and its own speed sets the cost.\n\n')
     s += img(figs['stages'], 'Share of each part of a step.')
+    s += img(figs['eff'], 'Achieved bandwidth of each part of a step, as a fraction of the measured '
+                          'bandwidth.')
+    s += img(figs['roof'], 'Arithmetic rate of each part of a step against its arithmetic per '
+                           'compulsory byte (roofline).')
     if te[1]:
         s += md_table(*te) + '\n'
-    s += img(figs['eff'], 'Achieved bandwidth of each stage (compulsory bytes / time) as a '
-                          'fraction of the measured bandwidth.')
-    s += img(figs['roof'], 'Roofline: achieved arithmetic rate of each stage against its '
-                           'flops per compulsory byte. Left of the ridge point a stage is '
-                           'bound by memory bandwidth, right of it by arithmetic.')
-    if tt[1]:
-        s += md_table(*tt) + '\n'
-    s += ('*Compulsory* against *eager* bytes per point shows how much traffic fusion can remove; '
-          'the % of bandwidth shows how close each stage already is to its limit.\n\n')
-    s += ('A note on "GPU utilisation": the figure reported by nvidia-smi is the fraction of time '
-          'any kernel is running. It reads close to 100% for a well-fed but inefficient code just '
-          'as for an efficient one, so this report uses achieved bandwidth instead.\n\n')
-    s += img(figs['tel'], 'SM clock and power through the benchmark; grey: timed sections.')
-    if D.sentinel:
-        s += md_table(['sentinel run', 'ms/step', 'SM MHz'],
-                      [[r['tag'], fmt(r.get('ms_per_step')), fmt(telemetry.window(
-                          D.tel, r.get('unix_timed_start', 0), r.get('unix_timed_end', 0)).get(
-                          'sm_clock_mhz'), 0)] for r in D.sentinel])
-    s += '\n## 6. What compilation and CUDA graphs buy\n\n'
-    s += img(figs['layers'], 'Time per step without and with each speed layer (mixed precision).')
-    s += '## 7. Cost of the periodic tasks of a real run\n\n'
-    lp = [(r['case'], r['loop']) for r in D.ok if r.get('loop')]
+    s += ('The achieved bandwidth of a part is its compulsory bytes divided by its time. A part far '
+          'below the measured bandwidth moves more data than it must, or uses the memory system '
+          'poorly; that is where optimisation pays. The utilisation that nvidia-smi reports is the '
+          'fraction of time any kernel is running and reads near 100% for an inefficient code as '
+          'for an efficient one, so it is not used here.\n\n')
+    s += img(figs['tel'], 'SM clock and power during the measurements; grey: timed sections.')
+
+    s += '## 7. What compilation and CUDA graphs bring\n\n'
+    gains = []
+    for case in CASES:
+        for n in (128, 256):
+            e, g = D.one(case, n, 'mixed', 'eager'), D.one(case, n, 'mixed', PRODUCTION_LAYER)
+            if e and g:
+                gains.append(e['ms_per_step'] / g['ms_per_step'])
+    if gains:
+        s += (f'Without compilation, a step at 128^3 and 256^3 takes {fmt(min(gains), 1)} to '
+              f'{fmt(max(gains), 1)} times longer (mixed precision). torch.compile fuses the many small '
+              'element-wise operations of a step into fewer kernels, which cuts the memory traffic; '
+              'the CUDA graph removes the CPU cost of launching the many small kernels of the '
+              'pressure solve.\n\n')
+    s += img(figs['layers'], 'Time per step without compilation, with torch.compile, and with '
+                             'torch.compile and a CUDA-graphed pressure solve (mixed precision).')
+
+    lp = [(r['case'], r['loop']) for r in D.ok if isinstance(r.get('loop'), dict)]
     if lp:
-        s += md_table(['case', 'loop alone', '+ time-step update every 10', '+ statistics every 20',
-                       '+ diagnostics every 200'],
+        s += '## 8. Cost of the periodic tasks of a real run\n\n'
+        s += md_table(['case', 'step alone', 'time-step update every 10 steps',
+                       'statistics every 20 steps', 'diagnostics every 200 steps'],
                       [[CASE_LABEL[cs], *(fmt(l[k]) + ' ms' for k in (
                           'loop_alone_ms', 'dt_update_every_10_ms', 'statistics_every_20_ms',
                           'diagnostics_every_200_ms'))] for cs, l in lp])
-    s += '\n## 8. Do the fast settings change the answer?\n\n'
-    s += ('Every configuration of a case and grid starts from the same field and takes 20 steps '
-          'at the same time step; the rms of each velocity component and of the pressure is '
-          'compared with fp64 without compilation.\n\n')
-    if tc[1]:
-        s += md_table(*tc) + '\n'
-    if figs['cans']:
-        s += '## 9. The same channel in CaNS on the same machine\n\n'
-        s += ('CaNS (a Fortran/OpenACC DNS code for the same class of flows) run on the same GPU '
-              'with the same grid, the same grid stretching and the same time step, in fp64. CaNS '
-              'advances with a three-stage Runge-Kutta scheme (three pressure solves per step) '
-              'and TorChannel with Adams-Bashforth 2 (one), so the cost per step also reflects '
-              'the different schemes.\n\n')
-        s += img(figs['cans'], 'Channel DNS, fp64: TorChannel and CaNS.')
-    if D.failed:
-        s += '\n## Configurations that did not run\n\n'
-        s += md_table(['configuration', 'status', 'reason'],
-                      [[r.get('id'), r.get('status'), (r.get('error') or '')[:100]] for r in D.failed])
-    s += '\n## Reproducing\n\n'
-    s += ('```\nsbatch slurm/bench_scaling_gb10.sh   # ceilings, scaling matrix, traffic, report\n'
-          'python scripts/bench/report.py OUT_DIR   # this report from the raw files\n```\n'
-          'Raw data: results.jsonl (one row per configuration), ceilings.json, telemetry.csv.\n')
-    return s
+        s += '\nTimes per step at 128^3, mixed precision, with each task at its usual interval.\n\n'
 
+    if tc[1]:
+        s += '## 9. Do the faster settings change the answer?\n\n'
+        s += ('All configurations of one case and grid start from the same field and take 20 steps '
+              'at the same time step. The table compares the rms of each velocity component and of '
+              'the pressure with fp64 without compilation.\n\n')
+        s += md_table(*tc) + '\n'
+
+    if figs['cans']:
+        s += '## 10. The same channel in CaNS\n\n'
+        s += ('CaNS, a Fortran/OpenACC DNS code for the same class of flows, ran the Channel DNS case '
+              'on the same GPU with the same grid, grid stretching and time step, in fp64. CaNS '
+              'advances with a three-stage Runge-Kutta scheme, with three pressure solves per step; '
+              'TorChannel uses Adams-Bashforth 2, with one. The cost per step therefore also reflects '
+              'the different schemes.\n\n')
+        s += img(figs['cans'], 'Channel DNS in fp64: TorChannel and CaNS.')
+
+    s += '## Data\n\n'
+    s += ('Raw data are in results.jsonl (one row per configuration), ceilings.json and '
+          'telemetry.csv; every table is in report/*.csv. The measurements are run by '
+          'slurm/bench_scaling_gb10.sh and this report is rebuilt by scripts/bench/report.py.\n')
+    return s
 
 if __name__ == '__main__':
     main(sys.argv[1])

@@ -1,0 +1,79 @@
+# ==============================================================================
+# URBAN CANOPY: config.yaml at h/64 -- the resolution of Coceal et al.'s reference
+# ==============================================================================
+# Same geometry, model and forcing as config.yaml, on 256^3 (64 cells per cube edge).
+# At h/32 our WALE LES lands on Coceal's own h/32 DNS (U within 0.13 u_tau); the
+# question here is whether h/64 lands on their h/64 profile, which is 0.6 u_tau
+# lower above z = 2h.
+#
+# Starts from the final h/32 field (fresh start: t = 0, velocity rescaled to
+# U_bulk) and collects statistics after only 5 h/u_tau: the h/32 field is already
+# a developed flow over the same cubes. The bulk velocity still has to relax from
+# the h/32 value (about 6.1) towards the h/64 one (about 5.65 in the paper), with
+# an e-folding time of roughly H U_b / (2 u_tau^2) = 12 h/u_tau -- check the
+# u_bulk column of the log before trusting the first part of the window.
+#
+#   sbatch slurm/urban_les_gb10.sh examples/urban_cubes/config_h64.yaml
+#   continue:  RUN_ARGS="--continue --t-max 200" sbatch slurm/urban_les_gb10.sh examples/urban_cubes/config_h64.yaml
+#
+# About 160 ms per step on the GB10 (docs/PROFILING_GB10.md) and dt about half of
+# h/32's: roughly 400 s of wall time per h/u_tau, so t_max 105 is about 12 h.
+
+grid: {nx: 256, ny: 256, nz: 256}    # 64 cells per cube edge
+
+domain:
+  Lx: 4.0
+  Ly: 4.0
+  Lz: 4.0
+  stretching_type: "uniform"         # cube faces must coincide with grid faces
+
+flow:
+  Re: 500.0                          # nu = 1/Re
+  Re_tau: 500.0                      # u_tau h / nu
+  U_bulk: 6.1                        # the h/32 time mean: the interpolated field is barely rescaled
+  pressure_gradient: 0.25            # u_tau^2 / H, the paper's definition of u_tau = 1
+
+obstacles:
+  enabled: true
+  type: cubes
+  h: 1.0
+  n_x: 2
+  n_y: 2
+  layout: staggered
+  n_iter: 1
+
+les:
+  enabled: true
+  model: wale
+
+boundary_conditions:
+  top_wall: {type: "neumann"}
+
+initialization:                      # restart of the h/64 run (job 738): time, step, stats continue
+  type: "restart"
+  field_file: "results_urban_les64/fields.npz"
+  reset_time: false
+
+solver: {type: "fft", poisson: diagonal}
+
+time:
+  scheme: "IMEX"
+  dt: 0.0002
+  dt_update_interval: 10
+  CFL_target: 0.4
+  dt_max: 0.0025
+  dt_min: 0.000005
+  n_steps: 2000000000
+  t_max: 105.0
+
+compute: {device: "auto", precision: mixed}
+
+output:
+  results_folder: results_urban_les64
+  n_out: 200
+  n_save: 5000
+
+statistics:
+  n_stats: 20
+  t_stats: 5.0
+  restart_state_file: "results_urban_les64/turbulence_stats_state.npz"

@@ -172,6 +172,43 @@ def test_statistics_agree_between_precisions():
         assert rel < 1e-5, f"{key}: relative difference {rel:.2e}"
 
 
+def _closed_channel_spectra(dtype, device):
+    """Spectra of one fixed field, closed channel (the legacy two-wall path)."""
+    nx = ny = 16
+    nz = 24
+    z_f, z_c, dz_f, dz_c = generate_grid(1.6, nz, 2.0, stretching_type="symmetric")
+    st = TurbulenceStats(nx, ny, nz, 1.0, 1.0, 2.0, *(t.to(device) for t in (z_c, z_f, dz_c, dz_f)),
+                         0.1, 0.1, 1e-3, Re_tau_target=180.0, device=device,
+                         top_wall_bc_type="dirichlet")
+    g = torch.Generator().manual_seed(5)
+    u = torch.rand(nx + 1, ny + 2, nz + 2, generator=g, dtype=torch.float64) + 1.0
+    v = torch.rand(nx + 2, ny + 1, nz + 2, generator=g, dtype=torch.float64) * 0.1
+    w = torch.rand(nx + 2, ny + 2, nz + 1, generator=g, dtype=torch.float64) * 0.1
+    st.accumulate_statistics(*(f.to(device=device, dtype=dtype) for f in (u, v, w)), 0.06)
+    return {k: getattr(st, k).cpu().numpy() for k in
+            ("E_uu_2d_sum", "E_vv_2d_sum", "E_ww_2d_sum", "E_uw_2d_sum")}
+
+
+def test_closed_channel_spectra_agree_between_precisions():
+    a = _closed_channel_spectra(torch.float64, "cpu")
+    b = _closed_channel_spectra(torch.float32, "cpu")
+    for k in a:
+        rel = np.abs(a[k] - b[k]).max() / np.abs(a[k]).max()
+        assert rel < 1e-5, f"{k}: relative difference {rel:.2e}"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_closed_channel_spectra_float32_on_gpu():
+    """fp32 spectra on the GPU: complex64 torch.abs is an NVRTC kernel that fails on
+    the GB10, so this crashed every mixed/fp32 closed-channel run with statistics."""
+    a = _closed_channel_spectra(torch.float64, "cpu")
+    b = _closed_channel_spectra(torch.float32, "cuda")
+    for k in a:
+        rel = np.abs(a[k] - b[k]).max() / np.abs(a[k]).max()
+        assert rel < 1e-5, f"{k}: relative difference {rel:.2e}"
+
+
 # --------------------------------------------------------------------------
 # Config validation
 # --------------------------------------------------------------------------

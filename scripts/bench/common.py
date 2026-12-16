@@ -132,11 +132,13 @@ def metadata():
         m['git_commit'] = None
     if not m['git_commit'] and os.path.exists(os.path.join(ROOT, 'FROZEN_COMMIT')):
         m['git_commit'] = open(os.path.join(ROOT, 'FROZEN_COMMIT')).read().strip()
-    try:
-        m['cpu'] = next(l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo')
-                        if l.lower().startswith(('model name', 'cpu part')))
+    try:            # lscpu names Arm cores; /proc/cpuinfo only has part numbers there
+        out = subprocess.run(['lscpu'], capture_output=True, text=True).stdout
+        names = [l.split(':', 1)[1].strip() for l in out.splitlines() if l.startswith('Model name')]
+        m['cpu'] = f"{os.cpu_count()} cores ({' + '.join(dict.fromkeys(names))})" if names else None
     except Exception:
-        m['cpu'] = platform.processor()
+        m['cpu'] = None
+    m['cpu'] = m['cpu'] or platform.processor()
     m['env'] = {k: v for k, v in os.environ.items()
                 if k.startswith(('TORCHANNEL_', 'PYTORCH_', 'TORCHINDUCTOR_', 'TRITON_', 'CC', 'CUDA_'))}
     return m

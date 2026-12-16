@@ -57,7 +57,7 @@ LARGE = 384          # above this: run last, in increasing size, with a memory f
 # The GB10's memory is shared with the CPU: overshooting it can take the node down
 # rather than raise a clean out-of-memory error, so large grids are only run when
 # the bytes per point measured on smaller ones say they fit.
-MEM_LIMIT_GB = float(os.environ.get('BENCH_MEM_LIMIT_GB', '100'))
+MEM_LIMIT_GB = float(os.environ.get('BENCH_MEM_LIMIT_GB', '80'))
 
 
 def cid(c):
@@ -164,6 +164,11 @@ def one(out_dir, c):
                         'p': rms(sim.p[I] - sim.p[I].double().mean()),
                         'max_div': float(div.abs().max()), 'finite': bool(torch.isfinite(sim.u).all())}
 
+        # From here on the time step follows the flow: re-evaluated (CFL 0.4) before the
+        # launch measurement and before every timed block, outside the timed region. A
+        # field interpolated onto a finer grid develops small scales and its CFL step
+        # can fall by 2-3x over a few hundred steps; a frozen dt then goes unstable.
+        dt = float(sim.compute_cfl_dt())
         launch, complete = [], []
         for _ in range(20):
             torch.cuda.synchronize()
@@ -178,8 +183,10 @@ def one(out_dir, c):
         block = int(min(200, max(10, math.ceil(1.0 / statistics.median(complete)))))
         row['block_steps'] = block
         row['unix_timed_start'] = time.time()
-        blocks = []
+        blocks, dts = [], []
         for _ in range(5):
+            dt = float(sim.compute_cfl_dt())
+            dts.append(dt)
             torch.cuda.synchronize()
             t = time.perf_counter()
             for _ in range(block):
@@ -191,8 +198,12 @@ def one(out_dir, c):
         row['ms_per_step'] = statistics.median(blocks)
         row['ns_per_point_step'] = 1e6 * row['ms_per_step'] / row['points']
         row['peak_step_gb'] = torch.cuda.max_memory_allocated() / 1e9
+        row['dt_blocks'] = dts
         row['dt_cfl_end'] = float(sim.compute_cfl_dt())
         row['finite_end'] = bool(torch.isfinite(sim.u).all())
+        if not row['finite_end']:
+            row.update(status='unstable', error='the field is not finite at the end of the timing')
+            return
 
         if c.get('stages'):
             row['stages_ms'] = stages.timed(sim, dt)

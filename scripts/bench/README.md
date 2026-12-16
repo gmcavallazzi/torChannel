@@ -34,7 +34,7 @@ precision; fp64 eager at 64^3 and 128^3 as the reference of the correctness
 check; stage times at 64^3, 128^3, 256^3; the periodic tasks of the real loop
 at 128^3; byte/flop counts at 128^3 in eager mode. Grids above 384^3 run last, in
 increasing size, and only when the memory measured on smaller grids says they
-fit under `BENCH_MEM_LIMIT_GB` (default 100): the GB10's memory is shared with
+fit under `BENCH_MEM_LIMIT_GB` (default 80 of the 121 GB): the GB10's memory is shared with
 the CPU, and overshooting it can take the node down.
 
 ## CaNS

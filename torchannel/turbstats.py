@@ -361,17 +361,24 @@ class TurbulenceStats:
         v_fft_top = torch.fft.rfft2(v_top)
         w_fft_top = torch.fft.rfft2(-w_top)
 
+        # |a|^2 and Re(a conj(b)) from real and imaginary parts: torch.abs of a complex64
+        # tensor is a runtime-compiled (NVRTC) kernel, which fails on GPUs that NVRTC
+        # does not know (GB10, sm_121) -- every mixed/fp32 run with these spectra crashed.
+        abs2 = lambda a: a.real * a.real + a.imag * a.imag
+        cross = lambda a, b: a.real * b.real + a.imag * b.imag
+        norm = (self.nx * self.ny) ** 2
+
         # Compute energy spectra for bottom wall
-        E_uu_bot = torch.abs(u_fft_bot)**2 / (self.nx * self.ny)**2
-        E_vv_bot = torch.abs(v_fft_bot)**2 / (self.nx * self.ny)**2
-        E_ww_bot = torch.abs(w_fft_bot)**2 / (self.nx * self.ny)**2
-        E_uw_bot = (u_fft_bot * torch.conj(w_fft_bot)).real / (self.nx * self.ny)**2
+        E_uu_bot = abs2(u_fft_bot) / norm
+        E_vv_bot = abs2(v_fft_bot) / norm
+        E_ww_bot = abs2(w_fft_bot) / norm
+        E_uw_bot = cross(u_fft_bot, w_fft_bot) / norm
 
         # Compute energy spectra for top wall
-        E_uu_top = torch.abs(u_fft_top)**2 / (self.nx * self.ny)**2
-        E_vv_top = torch.abs(v_fft_top)**2 / (self.nx * self.ny)**2
-        E_ww_top = torch.abs(w_fft_top)**2 / (self.nx * self.ny)**2
-        E_uw_top = (u_fft_top * torch.conj(w_fft_top)).real / (self.nx * self.ny)**2
+        E_uu_top = abs2(u_fft_top) / norm
+        E_vv_top = abs2(v_fft_top) / norm
+        E_ww_top = abs2(w_fft_top) / norm
+        E_uw_top = cross(u_fft_top, w_fft_top) / norm
 
         # Average the spectra (no flips needed for auto-spectra)
         E_uu_2d = 0.5 * (E_uu_bot + E_uu_top)
