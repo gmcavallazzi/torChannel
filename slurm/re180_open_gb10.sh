@@ -7,10 +7,11 @@
 # Re_tau = 180 open-channel validation case (torChannel OSS release).
 # Seeded from an equilibrated CaNS field; see examples/re180_open/config.yaml.
 # Local GB10 submission. PYTORCH_JIT=0: nvrtc arch workaround on GB10.
-cd /home/giorgio/torChannel
+cd "$SLURM_SUBMIT_DIR"     # submit from the repository root
+[ -f slurm/local.env ] && . slurm/local.env     # this machine's paths, see slurm/local.env.example
 
 export PYTORCH_JIT=0
 export TORCHANNEL_COMPILE=1
 export TORCHANNEL_POISSON_CUDAGRAPH=1
 
-python main.py examples/re180_open/config.yaml
+"${PYTHON:-python}" main.py examples/re180_open/config.yaml

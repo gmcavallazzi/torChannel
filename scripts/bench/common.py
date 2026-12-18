@@ -31,9 +31,9 @@ sys.path.insert(0, ROOT)
 # the starting field of the 'turbulent' comparison runs
 SEED_CHANNEL_TURBULENT = os.environ.get(
     'BENCH_SEED_CHANNEL_TURBULENT',
-    '/home/giorgio/torChannel-urban-wt/results_les395_wale_128/fields_final.npz')
+    os.path.join(ROOT, 'results_les395_wale_128', 'fields_final.npz'))
 SEED_URBAN = os.environ.get('BENCH_SEED_URBAN',
-                            '/home/giorgio/torChannel-urban-wt/results_urban_les32/fields_final.npz')
+                            os.path.join(ROOT, 'results_urban_les32', 'fields_final.npz'))
 
 CFL = 0.4
 CASES = ('channel-dns', 'channel-les', 'urban-les')

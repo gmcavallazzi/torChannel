@@ -659,11 +659,9 @@ def test_solver_imports_without_optional_dependencies():
             return _real(name, *a, **k)
 
         builtins.__import__ = guard
-        import solver, operators, utils, turbstats, canopy
-        import initflow, projection, projection_fft, tridiag
-        import torchannel.solver
-        from solver import ChannelFlow
-        assert solver is torchannel.solver
+        from torchannel import solver, operators, utils, turbstats, canopy
+        from torchannel import initflow, projection, projection_fft, tridiag
+        from torchannel.solver import ChannelFlow
         print("OK")
     """)
     env = dict(os.environ, PYTORCH_JIT="0")

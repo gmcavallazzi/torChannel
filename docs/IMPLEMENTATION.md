@@ -38,7 +38,7 @@ solver.py (ChannelFlow class)
 Post-processing:
    ├→ post_process.py (field visualization)
    ├→ plot_statistics.py (statistics plots)
-   └→ generate_grid.py (grid analysis)
+   └→ scripts/generate_grid.py (grid analysis)
 ```
 
 ### Design Philosophy
@@ -365,13 +365,13 @@ python plot_statistics.py results/turbulence_stats.npz --config examples/re180_o
 
 ---
 
-### generate_grid.py
+### scripts/generate_grid.py
 
 **Purpose**: Grid analysis and memory estimation
 
 **Usage**:
 ```bash
-python generate_grid.py --Re 2870
+python scripts/generate_grid.py --Re 2870
 ```
 
 **Output**:

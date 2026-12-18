@@ -1,5 +1,6 @@
 import torch
 
+
 def build_poisson_matrix(nx, ny, nz, dx, dy, dz_c, dz_f, pin_pressure=True, top_wall_bc_type='dirichlet'):
     """
     Build Laplacian matrix for Poisson equation: ∇²p = div/dt

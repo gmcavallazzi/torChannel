@@ -9,8 +9,8 @@ numpy>=1.20.0
 pyyaml>=5.4.0
 
 # Post-processing and figures -- `pip install -e ".[plot]"`
-# scipy is required by post_process.py and compute_gamma_from_grid.py;
-# scikit-image by visualize_structures.py (Q-criterion isosurfaces).
+# scipy is required by post_process.py and scripts/compute_gamma_from_grid.py;
+# scikit-image by scripts/visualize_structures.py (Q-criterion isosurfaces).
 # Both were undeclared before.
 matplotlib>=3.3.0
 scipy>=1.7.0

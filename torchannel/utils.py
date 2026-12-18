@@ -1,5 +1,6 @@
-import os
 import math
+import os
+
 import torch
 
 # matplotlib is imported lazily inside the plotting helpers below, NOT at module
@@ -214,7 +215,7 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
     dz_tip_above = dz_f[nz_canopy].item()
     dz_max_canopy = dz_f[:nz_canopy].max().item()
     dz_max_outer = dz_f[nz_canopy:].max().item()
-    print(f"Double-stretched grid:", flush=True)
+    print("Double-stretched grid:", flush=True)
     print(f"  Canopy [0, {z_transition}]: nz={nz_canopy}, gamma={gamma_canopy}, "
           f"dz_bed={dz_bed:.3e}, dz_tip={dz_tip_below:.3e}, dz_max={dz_max_canopy:.3e}", flush=True)
     print(f"  Outer  [{z_transition}, {Lz}]: nz={nz_outer}, gamma={gamma_outer}, "
@@ -227,7 +228,7 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
         print(f"  dz below = {dz_tip_below:.6e}", flush=True)
         print(f"  dz above = {dz_tip_above:.6e}", flush=True)
         print(f"  Relative jump = {discontinuity*100:.2f}%", flush=True)
-        print(f"  Consider adjusting gamma_canopy/gamma_outer", flush=True)
+        print("  Consider adjusting gamma_canopy/gamma_outer", flush=True)
     else:
         print(f"  C1 continuity at z={z_transition}: {discontinuity*100:.3f}% (OK)", flush=True)
 
@@ -240,7 +241,7 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
 
 def save_grid_csv(z_f, z_c, dz_f, dz_c, nz, results_folder):
     import csv
-    import numpy as np
+
 
     max_len = max(len(z_f), len(z_c), len(dz_f), len(dz_c))
 
@@ -444,8 +445,7 @@ def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     Save xy, xz, and yz slices of the velocity field with physical coordinates.
     Silent - no print output.
     """
-    import numpy as np
-    from matplotlib.figure import Figure      # not pyplot, see _save_line_plot
+    from matplotlib.figure import Figure  # not pyplot, see _save_line_plot
     nx, ny, nz = u.shape[0]-2, u.shape[1]-2, w.shape[2]
     
     # Mid-plane indices

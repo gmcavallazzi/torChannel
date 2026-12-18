@@ -171,7 +171,7 @@ def reconstruct_grid_from_config(config_file, nx, ny, nz):
     stretching = config['domain'].get('stretching_type', 'symmetric')
 
     if stretching == 'double':
-        from utils import generate_double_stretched_grid
+        from torchannel.utils import generate_double_stretched_grid
         _, z_c_t, _, _ = generate_double_stretched_grid(
             config['grid']['nz_canopy'], config['grid']['nz_outer'],
             config['domain']['z_transition'], Lz,
@@ -179,7 +179,7 @@ def reconstruct_grid_from_config(config_file, nx, ny, nz):
             config['domain'].get('gamma_outer', 'auto'))
         z_c = z_c_t[1:-1].cpu().numpy()          # interior points
     elif stretching == 'hybrid':
-        from utils import generate_hybrid_grid
+        from torchannel.utils import generate_hybrid_grid
         _, z_c_t, _, _ = generate_hybrid_grid(
             config['grid']['nz_uniform'], config['grid']['nz_stretched'],
             config['domain']['z_transition'], Lz,

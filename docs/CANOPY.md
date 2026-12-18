@@ -3,7 +3,7 @@
 Simulates turbulent open-channel flow over a submerged rigid filamentous
 canopy, following Monti, Nicholas, Omidyeganeh, Pinelli & Rosti (2022),
 *"On the solidity parameter in canopy flows"* (JFM / arXiv:2205.08050).
-Reference config: `config_canopy_monti.yaml` (θ=0°, λ=0.35, Re_b=6000).
+Reference config: `examples/canopy_monti/config.yaml` (θ=0°, λ=0.35, Re_b=6000).
 
 **Height convention**: H = 1 is the *outer* region height (canopy tip to free
 surface), h = 0.25 the canopy height → total channel height Lz = H + h = 1.25.
@@ -54,7 +54,7 @@ clustering at **both** the canopy bed (z=0) and the filament tips
    plateau (several flow-through times), then set `statistics.t_stats` past it.
 4. Post-process with the paper's Reynolds-number conventions:
    `python plot_statistics.py results_canopy_monti/turbulence_stats.npz
-   --config config_canopy_monti.yaml --canopy-height 0.25`
+   --config examples/canopy_monti/config.yaml --canopy-height 0.25`
    → reports **Re_τ,in** (bed shear) and **Re_τ,out** (total stress at z=h,
    target ≈ 1157 for λ=0.35), normalizes profiles by u_τ,out, marks z=h.
 
@@ -66,13 +66,13 @@ positions/markers are saved to `canopy_geometry.npz` in the results folder.
 ## Tests
 
 ```
-python tests/test_double_grid.py
-python tests/test_canopy_geometry.py
-python tests/test_rkpm_reproduction.py
-python tests/test_rkpm_convergence.py
-python tests/test_ibm_forcing.py
-python tests/test_ibm_single_filament.py
-python tests/test_ibm_canopy_array.py
-python tests/test_field_interpolation.py
-python tests/bench_canopy_overhead.py   # production-size, needs the GPU
+python tests/diagnostics/test_double_grid.py
+python tests/diagnostics/test_canopy_geometry.py
+python tests/diagnostics/test_rkpm_reproduction.py
+python tests/diagnostics/test_rkpm_convergence.py
+python tests/diagnostics/test_ibm_forcing.py
+python tests/diagnostics/test_ibm_single_filament.py
+python tests/diagnostics/test_ibm_canopy_array.py
+python tests/diagnostics/test_field_interpolation.py
+python tests/diagnostics/bench_canopy_overhead.py   # production-size, needs the GPU
 ```

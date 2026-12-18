@@ -35,7 +35,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Post-processing and figures. scipy is required by post_process.py and
-# compute_gamma_from_grid.py; scikit-image by visualize_structures.py. Both were
+# scripts/compute_gamma_from_grid.py; scikit-image by scripts/visualize_structures.py. Both were
 # undeclared before this file existed.
 plot = [
     "matplotlib>=3.3.0",
@@ -54,9 +54,7 @@ torchannel-run = "torchannel.cli:run"
 torchannel-stats = "torchannel.cli:stats"
 
 [tool.setuptools]
-# Only the package ships. The top-level *.py files are back-compat shims and
-# standalone utility scripts for in-repo use; they must not land in site-packages
-# under generic names like `solver` or `utils`.
+# Only the package ships; the top-level and scripts/ files are for in-repo use.
 packages = ["torchannel"]
 
 [tool.setuptools.package-data]
@@ -64,9 +62,8 @@ torchannel = ["data/reference/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The historical suite is a set of standalone print-based scripts; only files
-# matching this pattern are collected as real assertions.
-python_files = ["test_regression*.py", "test_precision*.py", "test_control*.py", "test_tridiag*.py"]
+# tests/diagnostics holds standalone print-based scripts, not pytest tests.
+norecursedirs = ["diagnostics", ".*", "__pycache__"]
 markers = [
     "gpu: requires a CUDA device (deselect with -m 'not gpu')",
     "slow: takes more than ~30 s",

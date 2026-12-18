@@ -214,16 +214,18 @@ torchannel/          the package
   projection_fft.py    FFT + Thomas Poisson solver
   turbstats.py         running-sum turbulence statistics
   canopy.py            RKPM rigid-canopy IBM
+  les.py               subgrid models (WALE, Vreman, Smagorinsky, custom)
+  obstacles.py         grid-aligned solids
+  control.py           steppable control environment
   utils.py             grids, divergence, field I/O
   data/reference/      digitised reference DNS profiles
 examples/            runnable cases
-tests/               test_regression.py (pytest) + ~60 standalone diagnostics
-scripts/             converters and plotting utilities
+tests/               pytest suite; diagnostics/ holds older standalone scripts
+scripts/             converters, grid tools, plotting, benchmarks
 docs/                configuration, numerical methods, canopy
 ```
 
-Top-level `solver.py`, `utils.py` etc. are back-compat shims that re-export the
-package modules.
+Import from the package: `from torchannel.solver import ChannelFlow`.
 
 ---
 

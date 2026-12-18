@@ -1,6 +1,8 @@
 import os
-import torch
+
 import numpy as np
+import torch
+
 
 class TurbulenceStats:
     """
@@ -87,7 +89,7 @@ class TurbulenceStats:
         idx_top = torch.argmin(torch.abs(z_c_interior - (Lz - z_target_phys))).item()
         self.k_top = idx_top + 1  # Offset by 1 for ghost cell
 
-        print(f"\nStatistics initialization:", flush=True)
+        print("\nStatistics initialization:", flush=True)
         print(f"  Target z+ = {z_plus_target:.1f}", flush=True)
         print(f"  Bottom wall: z_c[{self.k_bot}] = {z_c[self.k_bot]:.6f}, z+ = {z_c[self.k_bot] * self.u_tau_target / nu:.1f}", flush=True)
         print(f"  Top wall: z_c[{self.k_top}] = {z_c[self.k_top]:.6f}, z+ = {(Lz - z_c[self.k_top]) * self.u_tau_target / nu:.1f}", flush=True)
@@ -150,7 +152,7 @@ class TurbulenceStats:
                               for zq in self.spectra_z]
             self.spectra_z_actual = [float(z_c_interior[k]) for k in self.spectra_k]
             n_pl = len(self.spectra_k)
-            print(f"  2D spectra planes at z = " +
+            print("  2D spectra planes at z = " +
                   ", ".join(f"{z:.4f}" for z in self.spectra_z_actual), flush=True)
             self.E_uu_2d_sum = torch.zeros(n_pl, nx//2, ny//2, device=device, dtype=torch.float64)
             self.E_vv_2d_sum = torch.zeros(n_pl, nx//2, ny//2, device=device, dtype=torch.float64)
@@ -231,7 +233,6 @@ class TurbulenceStats:
         # v is already at cell centers in x,z, interpolate in y
         v_cell_center = 0.5 * (v_int[:, :-1, :] + v_int[:, 1:, :])  # (nx, ny, nz)
         V = torch.mean(v_cell_center, dim=(0, 1))
-        v_fluct = v_cell_center - V.view(1, 1, -1)
 
         # w is at cell faces in z, interpolate to cell centers
         w_cell_center = 0.5 * (w_int[:, :, :-1] + w_int[:, :, 1:])  # (nx, ny, nz)
@@ -718,7 +719,8 @@ def compute_statistics_from_snapshot(field_file, config_file, output_file, overr
         Dictionary of computed statistics
     """
     import yaml
-    from torchannel.utils import load_flow_fields, compute_u_tau
+
+    from torchannel.utils import compute_u_tau, load_flow_fields
 
     print("="*80)
     print("Computing statistics from single snapshot")
@@ -774,7 +776,7 @@ def compute_statistics_from_snapshot(field_file, config_file, output_file, overr
     ny = u.shape[1] - 2
     nz = w.shape[2] - 1
 
-    print(f"  Inferred grid dimensions from field shapes:")
+    print("  Inferred grid dimensions from field shapes:")
     print(f"    u.shape = {u.shape} -> nx = {nx}")
     print(f"    v.shape = {v.shape} -> ny = {ny}")
     print(f"    w.shape = {w.shape} -> nz = {nz}")
@@ -824,9 +826,9 @@ def compute_statistics_from_snapshot(field_file, config_file, output_file, overr
     print("\n" + "="*80)
     print("SUMMARY")
     print("="*80)
-    print(f"Mean velocity profile U(z):")
+    print("Mean velocity profile U(z):")
     print(f"  min = {stats['U_mean'].min():.6e}, max = {stats['U_mean'].max():.6e}")
-    print(f"\nReynolds stresses:")
+    print("\nReynolds stresses:")
     print(f"  u'u': min = {stats['uu_mean'].min():.6e}, max = {stats['uu_mean'].max():.6e}")
     print(f"  v'v': min = {stats['vv_mean'].min():.6e}, max = {stats['vv_mean'].max():.6e}")
     print(f"  w'w': min = {stats['ww_mean'].min():.6e}, max = {stats['ww_mean'].max():.6e}")

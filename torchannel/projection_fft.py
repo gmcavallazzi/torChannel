@@ -1,5 +1,6 @@
 import torch
 
+
 def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='dirichlet',
                           method='thomas', dtype=torch.float64):
     """
@@ -138,7 +139,7 @@ def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype):
     M^-1/2 K M^-1/2 = Q diag(lam) Q^T and the Poisson equation becomes one division
     per mode. Everything is built in float64 on the CPU and only then cast.
     """
-    nz, dev = len(dz_f), dz_f.device
+    dev = dz_f.device
     dzf, g = dz_f.double().cpu(), 1.0 / dz_c.double().cpu()[1:-1]
     K = torch.diag(g, 1) + torch.diag(g, -1)
     K -= torch.diag(K.sum(dim=1))

@@ -8,14 +8,14 @@
 # directly comparable -- everything except the 2D spectra, which CaNS does not
 # write.
 #
-# Usage: scripts/watch_cans.sh [cans_data_dir] [out_dir] [every_n_new_files]
+# Usage: scripts/watch_cans.sh <cans_data_dir> [out_dir] [every_n_new_files]
 set -u
-DATA=${1:-/home/giorgio/CaNS_DRL/run_re180_tc/data}
+DATA=${1:?usage: scripts/watch_cans.sh <cans_data_dir> [out_dir] [every_n_new_files]}
 OUT=${2:-figures_local/re180_cans}
 EVERY=${3:-10}
 NPZ=$OUT/cans_stats.npz
 
-cd /home/giorgio/torChannel
+cd "$(dirname "$0")/.."
 source /etc/profile.d/modules.sh 2>/dev/null; module load texlive 2>/dev/null
 mkdir -p "$OUT"
 

@@ -1,15 +1,39 @@
-import os
 import math
+import os
+
+import numpy as np
 import torch
 import yaml
-import numpy as np
+
 from torchannel import operators
-from torchannel.utils import generate_grid, plot_grid, save_grid_csv, plot_profile, compute_u_tau, compute_bulk_velocity, test_poisson_matrix_indexing, print_divergence_field, compute_divergence, print_poisson_matrix, save_flow_fields
 from torchannel.initflow import initialize_flow, initialize_flow_from_file
-from torchannel.operators import diffusion_u, diffusion_v, diffusion_w, advection_u, advection_v, advection_w, diffusion_xy_u, diffusion_xy_v, diffusion_xy_w, solve_implicit_diffusion_u, solve_implicit_diffusion_v, solve_implicit_diffusion_w
-from torchannel.projection import build_poisson_matrix, solve_poisson, project_velocity
+from torchannel.operators import (
+    advection_u,
+    advection_v,
+    advection_w,
+    diffusion_u,
+    diffusion_v,
+    diffusion_w,
+    diffusion_xy_u,
+    diffusion_xy_v,
+    diffusion_xy_w,
+    solve_implicit_diffusion_u,
+    solve_implicit_diffusion_v,
+    solve_implicit_diffusion_w,
+)
+from torchannel.projection import build_poisson_matrix, project_velocity, solve_poisson
 from torchannel.projection_fft import initialize_fft_solver, solve_poisson_fft
 from torchannel.turbstats import TurbulenceStats
+from torchannel.utils import (
+    compute_bulk_velocity,
+    compute_divergence,
+    compute_u_tau,
+    generate_grid,
+    plot_grid,
+    plot_profile,
+    save_flow_fields,
+    save_grid_csv,
+)
 
 # Layer-2 torch.compile (see operators.py): also fuse the remaining per-step
 # helpers — divergence, bulk velocity, and the projection correction. Opt-in via
@@ -255,7 +279,7 @@ class ChannelFlow:
              print(f"Fresh start: Preserving existing files in {self.results_folder} (clean_results_on_fresh_start=False)", flush=True)
         else:
             print(f"Restart detected: Preserving existing files in {self.results_folder}", flush=True)
-            print(f"  Timeseries data will be appended if it exists", flush=True)
+            print("  Timeseries data will be appended if it exists", flush=True)
 
         # Set double precision explicitly
         torch.set_default_dtype(torch.float64)
@@ -271,7 +295,7 @@ class ChannelFlow:
             z_transition = config['domain'].get('z_transition', 0.25)
             gamma_stretched = config['domain'].get('gamma_stretched', 1.8)
 
-            print(f"Generating hybrid grid:", flush=True)
+            print("Generating hybrid grid:", flush=True)
             print(f"  Uniform region: nz={nz_uniform}, z ∈ [0, {z_transition}]", flush=True)
             print(f"  Stretched region: nz={nz_stretched}, z ∈ [{z_transition}, {self.Lz}], gamma={gamma_stretched}", flush=True)
 
@@ -519,7 +543,7 @@ class ChannelFlow:
             # Check if we should load from a saved statistics state
             stats_restart_file = stats_config.get('restart_state_file', None)
 
-            print(f"\nStatistics collection enabled:", flush=True)
+            print("\nStatistics collection enabled:", flush=True)
             print(f"  Collection starts at t = {self.t_stats:.2f}", flush=True)
             print(f"  Collection interval: every {self.n_stats} steps", flush=True)
             print(f"  Output file: {self.stats_output_path}", flush=True)
@@ -564,7 +588,7 @@ class ChannelFlow:
                                                'sgs_stats.npz'))
         else:
             self.turbulence_stats = None
-            print(f"\nStatistics collection disabled (n_stats = 0)", flush=True)
+            print("\nStatistics collection disabled (n_stats = 0)", flush=True)
 
         # Initialize rigid canopy IBM (RKPM direct forcing)
         canopy_cfg = config.get('canopy', {})
@@ -572,7 +596,7 @@ class ChannelFlow:
         self.canopy_drag = None
         if canopy_cfg.get('enabled', False):
             from torchannel.canopy import RigidCanopyIBM
-            print(f"\nInitializing rigid canopy IBM (RKPM)...", flush=True)
+            print("\nInitializing rigid canopy IBM (RKPM)...", flush=True)
             if self.time_scheme != 'IMEX':
                 raise ValueError("The canopy IBM is only wired into the IMEX scheme "
                                  f"(time.scheme is '{self.time_scheme}')")
@@ -1594,7 +1618,7 @@ class ChannelFlow:
                                     u_tau_error.item() if torch.is_tensor(u_tau_error) else u_tau_error,
                                     forcing_error.item() if torch.is_tensor(forcing_error) else forcing_error,
                                     self.results_folder, 'fields_error.npz')
-                    print(f"Error state saved to fields_error.npz", flush=True)
+                    print("Error state saved to fields_error.npz", flush=True)
                     failed = True
                     break  # Exit simulation loop
 

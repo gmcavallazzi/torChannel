@@ -451,7 +451,7 @@ compute:
   halving the bytes is what you collect; the fp64:fp32 arithmetic ratio barely
   enters. Memory does halve, so ~1.26× the linear resolution fits on the same
   card — often the more useful half. Regenerate the numbers with
-  `python tests/bench_precision.py`.
+  `python tests/diagnostics/bench_precision.py`.
 
   **float16/bfloat16 are rejected**, with an explanation: `1/dz_min²` reaches
   ~6e6 on a Re_τ=550 grid, against an fp16 maximum of 65504.
@@ -640,7 +640,7 @@ statistics:
 
 1. **Check grid spacing in wall units:**
    ```bash
-   python generate_grid.py --Re [your_Re]
+   python scripts/generate_grid.py --Re [your_Re]
    ```
    Verify: $\Delta x^+ < 11$, $\Delta y^+ < 6$, $\Delta z^+_{\text{min}} < 0.5$
 

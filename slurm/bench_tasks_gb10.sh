@@ -13,7 +13,9 @@ source /etc/profile 2>/dev/null || true
 set -u
 CODE=${BENCH_CODE:-$SLURM_SUBMIT_DIR}
 OUT=${BENCH_OUT:-$CODE/results_bench/$(date +%Y%m%d_%H%M)}
-PY=${PYTHON:-/home/giorgio/.conda/envs/cans_drl/bin/python}
+LOCAL=$SLURM_SUBMIT_DIR/slurm/local.env       # this machine's paths, see local.env.example
+[ -f "$LOCAL" ] && . "$LOCAL"
+PY=${PYTHON:-python}
 export PYTORCH_JIT=0 CC=gcc CXX=g++ TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1
 export TORCHINDUCTOR_CACHE_DIR=$OUT/cache/inductor TRITON_CACHE_DIR=$OUT/cache/triton
 export BENCH_TMP=$OUT/tmp

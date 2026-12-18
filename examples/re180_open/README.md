@@ -20,7 +20,7 @@ checkpoint with the bundled converter:
 
 ```bash
 python scripts/cans_to_npz.py \
-    /home/giorgio/CaNS_DRL/run0_theory_big/data \
+    /path/to/cans_run/data \
     examples/re180_open/seed180_cans.npz \
     --fld ../theory_dump/no_actuation_lumley/fld_0120.bin \
     --Lx 10.68 --Ly 3.2 --nu 3.4843e-4

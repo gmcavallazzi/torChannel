@@ -15,17 +15,17 @@ pip install -e ".[plot,test]"
 # Run a simulation (local, GB10 GPU: PYTORCH_JIT=0 is REQUIRED — see GPU notes)
 PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
     torchannel-run examples/re180_open/config.yaml
-# `python main.py <config>` still works (top-level shims re-export the package)
+# `python main.py <config>` does the same from a clone
 
-# Submit on the local SLURM (single node spark-9ab9, partition "compute")
+# Submit on the local SLURM (single node, partition "compute"). Scripts read slurm/local.env
+# (untracked: PYTHON and data paths of this machine; see slurm/local.env.example)
 sbatch slurm/canopy_monti_gb10.sh        # writes slurm-canopy-<jobid>.out
-# launch.sh is a STALE script for a former remote cluster — do not use it here
 
-# Assertion-based tests (pytest). The other ~60 scripts in tests/ are standalone
-# print-based diagnostics and are NOT collected -- see pyproject python_files.
+# Assertion-based tests (pytest). tests/diagnostics/ holds ~60 standalone
+# print-based scripts that are NOT collected -- see pyproject norecursedirs.
 PYTORCH_JIT=0 pytest -m "not gpu"        # CPU subset, what CI runs
 PYTORCH_JIT=0 pytest                     # + the GPU agreement test
-PYTORCH_JIT=0 python tests/test_derivative.py   # a legacy standalone diagnostic
+PYTORCH_JIT=0 python tests/diagnostics/test_derivative.py   # a legacy standalone diagnostic
 
 # Post-process
 python post_process.py results/fields.npz --config config550.yaml
@@ -47,7 +47,7 @@ The local GPU (NVIDIA GB10) cannot NVRTC-compile the legacy TorchScript fuser, s
 
 ## Architecture
 
-**Layout**: the solver lives in the `torchannel/` package. Top-level `solver.py`, `utils.py` etc. are back-compat shims that rebind `sys.modules`, so `import solver` and `import torchannel.solver` are the SAME module object — the ~60 legacy scripts in `tests/` keep working unchanged.
+**Layout**: the solver lives in the `torchannel/` package; import it as `from torchannel.solver import ChannelFlow`. There are no top-level module shims any more. `main.py`, `plot_statistics.py` and `post_process.py` are the only top-level scripts.
 
 **Entry point**: `torchannel-run` (or `main.py`) → creates `ChannelFlow` (from `torchannel/solver.py`) and calls `run_simulation()`.
 
@@ -67,13 +67,13 @@ The local GPU (NVIDIA GB10) cannot NVRTC-compile the legacy TorchScript fuser, s
 - `cli.py` — `torchannel-run` / `torchannel-stats` console entry points.
 - `data/reference/` — digitised MKM (1999) and Lee & Moser (2015) profiles, REMAPPED to torChannel axes (the references use y as wall-normal: their `R_vv`→`ww`, `R_ww`→`vv`, `R_uv`→`uw`). Regenerate with `scripts/fetch_reference_data.py`.
 
-**Utility scripts**: `generate_grid.py` (grid + memory estimate from `config.yaml`, `--Re` override), `compute_gamma_from_grid.py <grid.csv>` (back-out gamma of a symmetric grid), `find_optimal_gamma.py` (edit constants in file; C1-continuity gamma sweep for hybrid grids — the `double` grid's `gamma_outer: auto` does this automatically), `visualize_structures.py` (Q-criterion isosurfaces), `scripts/plot_snapshot.py`, `scripts/plot_timeseries.py`.
+**Utility scripts**: (in `scripts/`) `generate_grid.py` (grid + memory estimate from `config.yaml`, `--Re` override), `compute_gamma_from_grid.py <grid.csv>` (back-out gamma of a symmetric grid), `find_optimal_gamma.py` (edit constants in file; C1-continuity gamma sweep for hybrid grids — the `double` grid's `gamma_outer: auto` does this automatically), `visualize_structures.py` (Q-criterion isosurfaces), `scripts/plot_snapshot.py`, `scripts/plot_timeseries.py`.
 
 **Staggered grid**: u at x-faces, v at y-faces, w at z-faces, p cell-centered; one ghost layer all around. Periodic in x,y; walls in z. Bottom wall always no-slip; top wall `boundary_conditions.top_wall.type`: `dirichlet` (no-slip, closed channel) or `neumann` (free-slip, open channel — used with the canopy). Grid arrays: `z_f` (nz+1 faces), `z_c` (nz+2 centers incl. ghosts), `dz_f` (nz cell heights = face spacing), `dz_c` (nz+1 center-to-center spacings).
 
 **The periodic seam face is stored TWICE, and index 0 is the ghost.** `u` has shape `nx+1` in x and `apply_bc_all` does `u[0] = u[-1]`, so **`u[nx]` is the master copy of a physical face and `u[0]` is its ghost** — likewise `v[:, ny]` vs `v[:, 0]`. Any operator writing the u-RHS must cover `[1:nx+1]`, not `[1:nx]` (v: `[1:ny+1]`). Only `w` is different: `w[:, :, 0]` and `w[:, :, nz]` are the walls and must stay zero. Getting this wrong is silent — the plane still gets forcing, implicit z-diffusion and the pressure gradient, so nothing blows up; it just stops being advected, the flux form loses its telescoping property, and the operator injects `1/nx` of the applied force as spurious momentum (fixed in `47fe834`; it was worth +0.57% of `f·V` and a 0.9% error in the wall-stress balance). Faces `nx`/`ny` need a neighbour past the seam: `torch.cat([u, u[1:2]], dim=0)` supplies `u[nx+1] == u[1]`. Guarded by `test_advection_conserves_momentum_globally` and `test_every_physical_face_gets_a_right_hand_side`.
 
-**Configuration**: YAML. `config550.yaml` = closed channel Re_τ=550; `config_canopy_monti*.yaml` = Monti canopy chain (fresh interpolate → run → stats). Key sections: `grid`, `domain`, `flow`, `boundary_conditions`, `initialization`, `time`, `solver`, `canopy`, `statistics`, `output`, `compute`.
+**Configuration**: YAML. `config550.yaml` = closed channel Re_τ=550; `examples/canopy_monti/config*.yaml` = Monti canopy chain (fresh interpolate → run → stats). Key sections: `grid`, `domain`, `flow`, `boundary_conditions`, `initialization`, `time`, `solver`, `canopy`, `statistics`, `output`, `compute`.
 
 ## Key Conventions & Gotchas
 

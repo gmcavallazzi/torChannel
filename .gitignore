@@ -17,6 +17,9 @@ matlab/
 *cylinder*
 *sphere*
 
+# Paths of this machine, read by the SLURM scripts
+slurm/local.env
+
 # Local figures (untracked by design)
 figures_local/
 

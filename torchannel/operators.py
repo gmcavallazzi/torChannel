@@ -1,4 +1,5 @@
 import torch
+
 from torchannel.tridiag import tridiagonal_solve
 
 """
@@ -875,7 +876,6 @@ def compute_momentum_rhs_fused_imex(
 
     # Precompute z-grid reciprocals for advection
     dz_f_inv = 1.0 / dz_f.view(1, 1, -1)
-    dz_c_inv = 1.0 / dz_c.view(1, 1, -1)
 
     # ==================================================================
     # U-COMPONENT: Fused advection + XY-diffusion (no Z-diffusion)
@@ -1157,6 +1157,7 @@ def compute_cfl_fused(
 # Opt-in via TORCHANNEL_COMPILE=1 (needs CC=gcc so Inductor's host compiler isn't
 # nvc, which rejects -Wno-psabi).
 import os as _os
+
 if _os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     compute_momentum_rhs_fused_imex = torch.compile(compute_momentum_rhs_fused_imex)
     solve_implicit_diffusion_u = torch.compile(solve_implicit_diffusion_u)

@@ -25,6 +25,7 @@ statistics.
 """
 
 import math
+
 import torch
 
 
@@ -397,6 +398,7 @@ class RigidCanopyIBM:
 
     def save_geometry(self, folder):
         import os
+
         import numpy as np
         path = os.path.join(folder, 'canopy_geometry.npz')
         np.savez(path,

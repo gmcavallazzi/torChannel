@@ -1,4 +1,5 @@
 import torch
+
 from torchannel.utils import load_flow_fields
 
 
@@ -138,8 +139,6 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
     
     elif init_type == 'vortices':
         # Base profile already set above
-        pass # Continue to vortex addition
-
         # Add counter-rotating vortices using streamfunction
         # psi(y, z) = A * sin(ky * y) * sin^2(pi * z / Lz)
         # v = -dpsi/dz, w = dpsi/dy
@@ -155,7 +154,6 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
         device = z_c.device
         
         # Grid for v (staggered in y)
-        dy = Ly / ny
         y_v = torch.linspace(0, Ly, ny+1, device=device)  # y-faces
         
         # Grid for w (staggered in z)
@@ -165,7 +163,6 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
         # For v: at y_v, z_c (use only interior z_c points)
         z_c_interior = z_c[1:nz+1]  # Shape (nz) - interior points only
         yy_v, zz_v = torch.meshgrid(y_v, z_c_interior, indexing='ij')
-        psi_v = A * torch.sin(ky * yy_v) * torch.sin(torch.pi * zz_v / Lz)**2
         
         # v = -dpsi/dz
         v_pert = -A * torch.sin(ky * yy_v) * 2 * torch.sin(torch.pi * zz_v / Lz) * torch.cos(torch.pi * zz_v / Lz) * (torch.pi / Lz)
@@ -180,7 +177,6 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
                                torch.tensor([Lz], device=device)])
         
         yy_w, zz_w = torch.meshgrid(y_c, z_f_local, indexing='ij')
-        psi_w = A * torch.sin(ky * yy_w) * torch.sin(torch.pi * zz_w / Lz)**2
         
         # w = dpsi/dy
         w_pert = A * torch.cos(ky * yy_w) * ky * torch.sin(torch.pi * zz_w / Lz)**2
@@ -263,7 +259,7 @@ def initialize_flow_from_file(field_file, device='cpu', reset_time=False):
         initial_step = 0
         initial_time = 0.0
         print(f"Loaded fields from step {fields['step']}, time = {fields['time']:.6f}", flush=True)
-        print(f"  Resetting step and time to 0", flush=True)
+        print("  Resetting step and time to 0", flush=True)
     else:
         initial_step = int(fields['step'])
         initial_time = float(fields['time'])

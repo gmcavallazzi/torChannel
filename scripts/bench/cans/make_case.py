@@ -82,7 +82,7 @@ def main():
     ap.add_argument('--dt', type=float)
     ap.add_argument('--results', help='benchmark folder: take dt from TorChannel')
     ap.add_argument('--steps', type=int, default=220)
-    ap.add_argument('--cans', default='/home/giorgio/CaNS', help='CaNS source tree (run/cans)')
+    ap.add_argument('--cans', default=os.path.expanduser('~/CaNS'), help='CaNS source tree (run/cans)')
     a = ap.parse_args()
     dt = a.dt if a.dt else dt_from_results(a.results, a.n)
     os.makedirs(os.path.join(a.out, 'data'), exist_ok=True)

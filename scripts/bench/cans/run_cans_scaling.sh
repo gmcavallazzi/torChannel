@@ -11,12 +11,13 @@
 #   BENCH_DIR=results_bench/<tag>/data sbatch scripts/bench/cans/run_cans_scaling.sh
 #   python scripts/bench/report.py $BENCH_DIR       # the report then gains section 9
 #
-# Needs a CaNS GPU build (fp64) in $CANS (default /home/giorgio/CaNS, run/cans) and
+# Needs a CaNS GPU build (fp64) in $CANS (default ~/CaNS, run/cans) and
 # the TorChannel results, for the time steps. SIZES defaults to the grids TorChannel ran.
 set -e
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
+[ -f slurm/local.env ] && . slurm/local.env     # this machine's paths, see slurm/local.env.example
 : "${BENCH_DIR:?set BENCH_DIR to the benchmark data folder}"
-CANS=${CANS:-/home/giorgio/CaNS}
+CANS=${CANS:-$HOME/CaNS}
 PY=${PYTHON:-python}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SIZES=${SIZES:-"32 48 64 96 128 192 256 384 512"}

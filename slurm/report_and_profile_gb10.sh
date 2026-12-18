@@ -8,6 +8,7 @@
 # After a cubes run: final figures, then the GPU profile. Needs an idle GPU.
 #   sbatch --dependency=afterany:<jobid> slurm/report_and_profile_gb10.sh
 cd "$SLURM_SUBMIT_DIR"
+[ -f slurm/local.env ] && . slurm/local.env     # this machine's paths, see slurm/local.env.example
 PY="${PYTHON:-python}"
 OUT=figures_local/report; mkdir -p $OUT
 
