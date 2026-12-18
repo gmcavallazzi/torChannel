@@ -58,7 +58,7 @@ def main():
     v = torch.randn(nx+2, ny+1, nz+2, device=device, dtype=torch.float64) * 0.1
     w = torch.randn(nx+2, ny+2, nz+1, device=device, dtype=torch.float64) * 0.1
 
-    cell_vol_ratio = torch.ones(nx, ny, nz, device=device)
+    cell_vol = torch.ones(nx, ny, nz, device=device)
     total_volume = float(nx * ny * nz)
 
     print("\n" + "-" * 80)
@@ -77,7 +77,7 @@ def main():
     # Benchmark compute_bulk_velocity
     print("\n2. compute_bulk_velocity():")
     time_avg, _ = benchmark_function(
-        compute_bulk_velocity, u, cell_vol_ratio, total_volume,
+        compute_bulk_velocity, u, cell_vol, total_volume,
         n_runs=1000, warmup=50
     )
     print(f"   Average time: {time_avg*1000:.4f} ms")

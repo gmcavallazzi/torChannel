@@ -102,7 +102,7 @@ with open(cfg_path, 'w') as f:
 
 solver = ChannelFlow(config_file=cfg_path)
 
-u_bulk0 = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume).item()
+u_bulk0 = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume).item()
 check("bulk velocity rescaled to U_bulk", abs(u_bulk0 - 1.0) < 1e-10, f"({u_bulk0:.8f})")
 check("fresh start (time reset)", solver.initial_step == 0 and solver.time == 0.0)
 

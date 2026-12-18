@@ -28,7 +28,7 @@ h = solver.Lz / 2.0  # Half channel height
 
 for step in range(n_steps):
     # Compute initial state
-    u_bulk_before = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume)
+    u_bulk_before = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume)
 
     # Apply one timestep (this includes forcing application)
     u_bulk_after, forcing_applied = solver.step_adams_bashforth2(solver.dt)

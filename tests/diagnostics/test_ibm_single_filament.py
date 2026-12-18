@@ -95,7 +95,7 @@ div = compute_divergence(solver.u, solver.v, solver.w, solver.nx, solver.ny,
                          solver.nz, solver.dx, solver.dy, solver.dz_f)
 max_div = div.abs().max().item()
 check("max|div| < 1e-9", max_div < 1e-9, f"({max_div:.2e})")
-u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume).item()
+u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume).item()
 check("bulk velocity held at U_bulk (constant flow rate)", abs(u_bulk - 1.0) < 0.01,
       f"(u_bulk {u_bulk:.5f})")
 

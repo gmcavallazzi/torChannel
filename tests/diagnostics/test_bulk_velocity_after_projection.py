@@ -28,13 +28,13 @@ print("="*90)
 
 for step in range(20):
     # Compute bulk velocity before timestep
-    u_bulk_before = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume)
+    u_bulk_before = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume)
 
     # Apply timestep
     u_bulk_returned, forcing = solver.step_adams_bashforth2(solver.dt)
 
     # Compute bulk velocity after timestep (including projection!)
-    u_bulk_after = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume)
+    u_bulk_after = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume)
 
     # Check deviation from target
     deviation = u_bulk_after - solver.U_bulk

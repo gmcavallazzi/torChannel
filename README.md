@@ -105,8 +105,7 @@ capture and preallocated buffers all fight autograd — the control environment 
 for gradient-free methods). No scalar transport, temperature or buoyancy. No
 wall model — LES is wall-resolved, so the near-wall resolution burden is yours. No inflow/outflow or
 streamwise development.
-No flexible or moving immersed bodies. `RK3` is a stub that raises
-`NotImplementedError`. **Single GPU only** — there is no MPI or domain
+No flexible or moving immersed bodies. **Single GPU only** — there is no MPI or domain
 decomposition, which is the hard ceiling on problem size.
 
 ---
@@ -210,6 +209,7 @@ continue from the accumulated running sums.
 ```
 torchannel/          the package
   solver.py            ChannelFlow: time loop, restart, adaptive dt, forcing
+  timeseries.py        scalar history of a run
   operators.py         advection, diffusion, implicit z-diffusion, fused kernels
   projection_fft.py    FFT + Thomas Poisson solver
   turbstats.py         running-sum turbulence statistics

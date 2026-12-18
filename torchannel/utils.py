@@ -346,7 +346,7 @@ def compute_u_tau(u, z_c, nu, top_wall_bc_type='dirichlet'):
 
 
 @torch.jit.script
-def compute_bulk_velocity(u: torch.Tensor, cell_vol_ratio: torch.Tensor,
+def compute_bulk_velocity(u: torch.Tensor, cell_vol: torch.Tensor,
                          total_volume: float) -> torch.Tensor:
     """
     Compute bulk (volume-averaged) velocity for staggered grid.
@@ -355,15 +355,15 @@ def compute_bulk_velocity(u: torch.Tensor, cell_vol_ratio: torch.Tensor,
     with how forcing is applied to u[1:nx+1, 1:ny+1, 1:nz+1].
 
     For periodic BC in x, this gives the correct volume average since
-    the u-faces correspond to the cell volumes in cell_vol_ratio.
+    the u-faces correspond to the cell volumes in cell_vol.
     JIT-compiled for GPU performance.
     """
-    nx, ny, nz = cell_vol_ratio.shape
+    nx, ny, nz = cell_vol.shape
     u_int = u[1:nx+1, 1:ny+1, 1:nz+1]
 
-    if u_int.dtype == cell_vol_ratio.dtype:
+    if u_int.dtype == cell_vol.dtype:
         # Unchanged path (all-float64 runs stay bit-for-bit identical).
-        u_bulk = torch.sum(u_int * cell_vol_ratio) / total_volume
+        u_bulk = torch.sum(u_int * cell_vol) / total_volume
     else:
         # Reduced-precision fields with float64 metrics. Multiplying directly
         # would promote to float64 and materialise a full-size temporary --
@@ -371,7 +371,7 @@ def compute_bulk_velocity(u: torch.Tensor, cell_vol_ratio: torch.Tensor,
         #
         # Reduce over x and y FIRST, in the field's own dtype, then widen the
         # resulting (nz,) column and weight it by the per-cell volume.
-        # cell_vol_ratio is uniform in x and y by construction.
+        # cell_vol is uniform in x and y by construction.
         #
         # Note: passing dtype=torch.float64 to the reduction does NOT avoid the
         # temporary -- measured, PyTorch upcasts the operand before reducing
@@ -380,7 +380,7 @@ def compute_bulk_velocity(u: torch.Tensor, cell_vol_ratio: torch.Tensor,
         # far below the sampling noise this value is compared against; the
         # subsequent volume weighting and sum are exact in float64.
         col = torch.sum(u_int, dim=[0, 1])
-        vol = cell_vol_ratio[0, 0, :].to(torch.float64)
+        vol = cell_vol[0, 0, :].to(torch.float64)
         u_bulk = torch.sum(col.to(torch.float64) * vol) / total_volume
     return u_bulk
 

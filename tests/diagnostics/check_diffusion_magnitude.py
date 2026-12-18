@@ -120,11 +120,11 @@ def check_diffusion():
     # Check bulk velocity calculation
     from torchannel.utils import compute_bulk_velocity
     
-    # cell_vol_ratio shape (nx, ny, nz)
-    cell_vol_ratio = dx * dy * dz_f.view(1, 1, -1).expand(nx, ny, nz)
+    # cell_vol shape (nx, ny, nz)
+    cell_vol = dx * dy * dz_f.view(1, 1, -1).expand(nx, ny, nz)
     total_volume = Lx * Ly * Lz
     
-    u_bulk_discrete = compute_bulk_velocity(u, cell_vol_ratio, total_volume)
+    u_bulk_discrete = compute_bulk_velocity(u, cell_vol, total_volume)
     print(f"Discrete bulk velocity: {u_bulk_discrete:.6e}")
     print(f"Analytical bulk velocity: {U_bulk:.6e}")
 

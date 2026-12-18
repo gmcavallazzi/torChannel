@@ -66,7 +66,7 @@ for step in range(1, n_steps + 1):
 check_nan = bool(torch.isnan(solver.u).any() or torch.isnan(solver.v).any())
 drag = solver.canopy_drag.cpu()
 forcing = float(solver.forcing) if not torch.is_tensor(solver.forcing) else solver.forcing.item()
-u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume).item()
+u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume).item()
 
 # Mean streamwise velocity profile U(z) (interior)
 U_z = solver.u[1:solver.nx + 1, 1:solver.ny + 1, 1:solver.nz + 1].mean(dim=(0, 1)).cpu()

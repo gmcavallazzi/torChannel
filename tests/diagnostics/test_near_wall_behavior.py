@@ -28,7 +28,7 @@ diff_u = diffusion_u(solver.u, solver.nx, solver.ny, solver.nz,
                      solver.dx, solver.dy, solver.dz_c, solver.dz_f, solver.nu)
 
 # Compute initial bulk velocity and forcing
-u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol_ratio, solver.total_volume)
+u_bulk = compute_bulk_velocity(solver.u, solver.cell_vol, solver.total_volume)
 forcing = (solver.U_bulk - u_bulk) / solver.dt
 
 print(f"Initial u_bulk: {u_bulk:.12f}")
@@ -72,11 +72,11 @@ print(f"    → In interior, forcing ≈ diffusion")
 
 # Check total momentum budget (extract interior only)
 print(f"\ndiff_u shape: {diff_u.shape}")
-print(f"cell_vol_ratio shape: {solver.cell_vol_ratio.shape}")
+print(f"cell_vol shape: {solver.cell_vol.shape}")
 
 # diff_u should be interior only (nx, ny, nz), but let's check
-if diff_u.shape == solver.cell_vol_ratio.shape:
-    total_diffusion = torch.sum(diff_u * solver.cell_vol_ratio)
+if diff_u.shape == solver.cell_vol.shape:
+    total_diffusion = torch.sum(diff_u * solver.cell_vol)
     total_forcing_effect = forcing * solver.total_volume
 
     print(f"\nGlobal momentum budget:")

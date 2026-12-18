@@ -124,7 +124,7 @@ def build(case, n, precision, stats=False, quiet=True, init='zero'):
     with contextlib.redirect_stdout(log) if quiet else contextlib.nullcontext():
         sim = S.ChannelFlow(path)
     sim.dt_update_interval = 0
-    sim.current_step = 1          # a multiple of 100 would run the NaN check every step
+    sim.current_step = 1
     return sim, folder
 
 

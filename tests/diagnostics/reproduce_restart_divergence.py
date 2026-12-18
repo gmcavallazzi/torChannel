@@ -64,7 +64,7 @@ compute:
     print(f"Run 1 Initial max divergence: {max_div1:.6e}")
     
     # Check u_bulk
-    u_bulk = compute_bulk_velocity(sim1.u, sim1.cell_vol_ratio, sim1.total_volume)
+    u_bulk = compute_bulk_velocity(sim1.u, sim1.cell_vol, sim1.total_volume)
     print(f"Run 1 u_bulk: {u_bulk.item():.6f}")
     print(f"Run 1 u max: {torch.max(sim1.u).item():.6f}")
     

@@ -159,13 +159,7 @@ def loop_body(sim, phase):
     if phase == 'time-step update':
         sim.compute_cfl_dt()
     elif phase == 'statistics':
-        if sim.obstacles is not None:
-            sim.turbulence_stats.accumulate_statistics(sim.u, sim.v, sim.w, sim.p, sim.forcing)
-        else:
-            u_tau = S.compute_u_tau(sim.u, sim.z_c, sim.nu, top_wall_bc_type=sim.top_wall_bc_type)
-            sim.turbulence_stats.accumulate_statistics(sim.u, sim.v, sim.w, u_tau)
-        if sim.sgs is not None:
-            sim.sgs.accumulate()
+        sim._sample_statistics()
     else:                         # through the real loop: one step with printing on
         advance(sim, 1)
 
