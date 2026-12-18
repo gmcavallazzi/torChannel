@@ -136,7 +136,7 @@ def main():
                 rf'est.\ eq.\ ({args.r_in:.2f}$\,u_{{\tau,out}}$)', force=True)
         # curiosity marker: HALF the estimated bed equilibrium
         add_ref(ax_ut, data['u_tau'], 0.5 * u_in_eq, 'C2',
-                rf'est.\ eq.$/2$', force=True)
+                r'est.\ eq.$/2$', force=True)
         ax_ut.legend(loc='best', fontsize=9)
     ax_ut.set_ylabel(r'$u_{\tau,\mathrm{bed}}$')
     ax_ut.set_title(r'bed friction velocity')
@@ -144,13 +144,13 @@ def main():
     ax_f.plot(t, data['forcing'], 'k-', lw=1, label=r'forcing $-\partial P/\partial x$')
     if forcing_eq is not None:
         add_ref(ax_f, data['forcing'], forcing_eq, 'C0',
-                rf'eq.\ $u_{{\tau,out}}^2/H$')
+                r'eq.\ $u_{\tau,out}^2/H$')
     ax_f.set_ylabel(r'forcing')
     ax_f.legend(loc='upper left', fontsize=9)
     ax_fx = ax_f.twinx()
     ax_fx.plot(t, data['Fx'], 'C3-', lw=1, label=r'canopy $F_x$')
     if Fx_eq is not None:
-        add_ref(ax_fx, data['Fx'], Fx_eq, 'C3', rf'est.\ eq.\ $F_x$')
+        add_ref(ax_fx, data['Fx'], Fx_eq, 'C3', r'est.\ eq.\ $F_x$')
     ax_fx.set_ylabel(r'canopy $F_x$', color='C3')
     ax_fx.tick_params(axis='y', colors='C3')
     ax_fx.legend(loc='lower right', fontsize=9)

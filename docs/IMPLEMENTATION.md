@@ -331,7 +331,7 @@ for step in range(n_steps):
 
 **Key Functions**:
 - `plot_slices(...)`: 2D slices in xy, xz, yz planes
-- `plot_profiles(...)`: Mean velocity profile
+- `plot_profile(...)`: Mean velocity profile
 - `plot_timeseries(...)`: Time evolution of u_bulk, u_tau, forcing
 
 **Usage**:
@@ -340,7 +340,7 @@ for step in range(n_steps):
 python post_process.py results/fields.npz --config examples/re180_open/config.yaml
 
 # Timeseries only
-python post_process.py results/timeseries.npz --timeseries-only --Re 2870
+python post_process.py results/timeseries.npz --timeseries-only --config examples/re180_open/config.yaml
 ```
 
 ---
@@ -350,10 +350,10 @@ python post_process.py results/timeseries.npz --timeseries-only --Re 2870
 **Purpose**: Turbulence statistics visualization
 
 **Key Functions**:
-- `plot_velocity_profile()`: U⁺ vs z⁺ (log-law plot)
-- `plot_normal_stresses()`: Reynolds stress components
+- `plot_mean_velocity()`: U⁺ vs z⁺ (log-law plot)
+- `plot_reynolds_stresses_normal()`: Reynolds stress components
 - `plot_shear_vorticity()`: -⟨u'w'⟩ and dU/dz
-- `plot_2d_spectra()`: Premultiplied energy spectra
+- `plot_2d_spectra_wavelength()`: Premultiplied energy spectra
 - `plot_total_stress_decomposition()`: Reynolds + viscous stress
 
 **Usage**:

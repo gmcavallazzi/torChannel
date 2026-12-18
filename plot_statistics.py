@@ -8,16 +8,6 @@ Usage:
 Arguments:
     stats_file: Path to .npz statistics file (required)
 
-Options:
-    --Re REYNOLDS_NUMBER     Reynolds number (optional, overrides value in stats file)
-    --nu VISCOSITY           Kinematic viscosity (optional, overrides value in stats file)
-    --Re_tau RE_TAU          Friction Reynolds number (optional, used to compute u_tau)
-    --output OUTPUT_PREFIX   Output file prefix (default: derived from stats_file, saved in same directory)
-    --format FORMAT          Output format: pdf, png, or both (default: pdf)
-    --dpi DPI                DPI for PNG output (default: 300)
-    --checkpoint             Input file is a checkpoint/state file with running sums
-    --config CONFIG_FILE     Config file (required when using --checkpoint)
-
 Examples:
     python plot_statistics.py test_stats.npz
     python plot_statistics.py results/my_stats.npz --format both
@@ -29,15 +19,20 @@ Note:
     <stats_filename>_plots_<type>.pdf (e.g., test_stats_plots_profiles.pdf)
 """
 
-import sys
-import os
 import argparse
-import numpy as np
+import os
+import sys
+from types import SimpleNamespace
+
 import matplotlib
+
 matplotlib.use('Agg')  # files only, never a display
-import matplotlib.pyplot as plt
 import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
 import yaml
+
+from torchannel.utils import generate_double_stretched_grid, generate_grid, generate_hybrid_grid
 
 # LaTeX formatting
 plt.rcParams.update({
@@ -86,7 +81,6 @@ def compute_dUdz(U_mean, z_c, Lz, open_channel=False):
         dUdz_wall_bot: Velocity gradient at bottom wall (z=0)
         dUdz_wall_top: Velocity gradient at z=Lz (meaningless if open_channel)
     """
-    nz = len(U_mean)
 
     # Augment arrays with wall points
     # z_aug = [0, z_c..., Lz]
@@ -147,60 +141,22 @@ def compute_dUdz(U_mean, z_c, Lz, open_channel=False):
     return dUdz, dUdz_wall_bot, dUdz_wall_top
 
 
-def reconstruct_grid_from_config(config_file, nx, ny, nz):
-    """
-    Reconstruct grid data (z_c, kx, ky) from config file and grid dimensions.
-
-    Args:
-        config_file: Path to configuration YAML file
-        nx, ny, nz: Grid dimensions from checkpoint file
-
-    Returns:
-        z_c: Cell center positions (nz,) - interior points only
-        kx: Wavenumbers in x-direction (nx//2,)
-        ky: Wavenumbers in y-direction (ny//2,)
-    """
-    # Load config
-    with open(config_file, 'r') as f:
-        config = yaml.safe_load(f)
-
-    # Extract grid parameters
-    Lx = config['domain']['Lx']
-    Ly = config['domain']['Ly']
-    Lz = config['domain']['Lz']
-    stretching = config['domain'].get('stretching_type', 'symmetric')
-
-    if stretching == 'double':
-        from torchannel.utils import generate_double_stretched_grid
-        _, z_c_t, _, _ = generate_double_stretched_grid(
-            config['grid']['nz_canopy'], config['grid']['nz_outer'],
-            config['domain']['z_transition'], Lz,
-            config['domain'].get('gamma_canopy', 2.0),
-            config['domain'].get('gamma_outer', 'auto'))
-        z_c = z_c_t[1:-1].cpu().numpy()          # interior points
-    elif stretching == 'hybrid':
-        from torchannel.utils import generate_hybrid_grid
-        _, z_c_t, _, _ = generate_hybrid_grid(
-            config['grid']['nz_uniform'], config['grid']['nz_stretched'],
-            config['domain']['z_transition'], Lz,
-            config['domain'].get('gamma_stretched', 1.8))
-        z_c = z_c_t[1:-1].cpu().numpy()
+def reconstruct_grid(config, nx, ny, nz):
+    """z_c (interior cell centres), kx and ky of a run, from its config."""
+    grid, domain = config['grid'], config['domain']
+    kind, Lz = domain.get('stretching_type', 'symmetric'), domain['Lz']
+    if kind == 'double':
+        z_c = generate_double_stretched_grid(
+            grid['nz_canopy'], grid['nz_outer'], domain['z_transition'], Lz,
+            domain.get('gamma_canopy', 2.0), domain.get('gamma_outer', 'auto'))[1]
+    elif kind == 'hybrid':
+        z_c = generate_hybrid_grid(grid['nz_uniform'], grid['nz_stretched'],
+                                   domain['z_transition'], Lz, domain.get('gamma_stretched', 1.8))[1]
     else:
-        # symmetric tanh (legacy numpy implementation)
-        gamma = config['flow']['gamma']
-        k = np.linspace(0, nz, nz+1)
-        xi = (2 * k / nz) - 1
-        z_f_np = 0.5 * Lz * (1 + np.tanh(gamma * xi) / np.tanh(gamma))
-        z_c = 0.5 * (z_f_np[:-1] + z_f_np[1:])  # (nz,) interior points
-
-
-    # Compute wavenumbers
-    dx = Lx / nx
-    dy = Ly / ny
-    kx = 2 * np.pi * np.fft.rfftfreq(nx, d=dx)[1:]  # Skip DC component
-    ky = 2 * np.pi * np.fft.rfftfreq(ny, d=dy)[1:]
-
-    return z_c, kx, ky
+        z_c = generate_grid(config['flow'].get('gamma', 0.0), nz, Lz, stretching_type=kind)[1]
+    kx = 2 * np.pi * np.fft.rfftfreq(nx, d=domain['Lx'] / nx)[1:]       # without the mean
+    ky = 2 * np.pi * np.fft.rfftfreq(ny, d=domain['Ly'] / ny)[1:]
+    return z_c[1:-1].cpu().numpy(), kx, ky
 
 
 def _add_plane_mean_variance(data, n_samples, U_mean, uu, vv, ww, uw):
@@ -221,12 +177,11 @@ def _add_plane_mean_variance(data, n_samples, U_mean, uu, vv, ww, uw):
               "           corrected retroactively. Re-run to get Reynolds stresses.")
         return uu, vv, ww, uw
 
-    import numpy as _np
     V_mean = data['V_sum'] / n_samples
     W_mean = data['W_sum'] / n_samples
-    uu = uu + _np.maximum(data['Usq_sum'] / n_samples - U_mean ** 2, 0.0)
-    vv = vv + _np.maximum(data['Vsq_sum'] / n_samples - V_mean ** 2, 0.0)
-    ww = ww + _np.maximum(data['Wsq_sum'] / n_samples - W_mean ** 2, 0.0)
+    uu = uu + np.maximum(data['Usq_sum'] / n_samples - U_mean ** 2, 0.0)
+    vv = vv + np.maximum(data['Vsq_sum'] / n_samples - V_mean ** 2, 0.0)
+    ww = ww + np.maximum(data['Wsq_sum'] / n_samples - W_mean ** 2, 0.0)
     uw = uw + (data['UW_sum'] / n_samples - U_mean * W_mean)
     return uu, vv, ww, uw
 
@@ -520,7 +475,7 @@ def plot_2d_spectra_wavelength(kx, ky, premult_uu, premult_vv, premult_ww, premu
     # Create meshgrid for contour plots
     LAMBDA_X_PLUS, LAMBDA_Y_PLUS = np.meshgrid(lambda_x_plus, lambda_y_plus, indexing='ij')
 
-    # Common contour levels (log-spaced from max down to 90% energy threshold)
+    # Common contour levels (log-spaced from max down to the energy threshold)
     def get_levels(data, n_levels=10, energy_fraction=0.80):
         """
         Create logarithmically-spaced contour levels from maximum down to a level
@@ -529,7 +484,7 @@ def plot_2d_spectra_wavelength(kx, ky, premult_uu, premult_vv, premult_ww, premu
         Args:
             data: 2D spectral data
             n_levels: Number of contour levels
-            energy_fraction: Fraction of energy to retain (default: 0.90 for 90%)
+            energy_fraction: Fraction of energy to retain
         """
         vmax = data.max()
 
@@ -566,581 +521,335 @@ def plot_2d_spectra_wavelength(kx, ky, premult_uu, premult_vv, premult_ww, premu
         ax.plot(x_peak, y_peak, marker, color='white', markeredgecolor='black', 
                 markeredgewidth=0.5, markersize=8, zorder=10)
 
-    # Plot u'u' premultiplied spectrum
-    levels_uu = get_levels(premult_uu)
-    ax_uu.contourf(LAMBDA_X_PLUS, LAMBDA_Y_PLUS, premult_uu, levels=levels_uu,
-                   norm=mpl.colors.LogNorm(), cmap='hot')
-    plot_peak(ax_uu, premult_uu, LAMBDA_X_PLUS, LAMBDA_Y_PLUS)
-    ax_uu.set_xlabel(r'$\lambda_x^+$')
-    ax_uu.set_ylabel(r'$\lambda_y^+$')
-    ax_uu.set_title(r'$k_x k_y E_{uu}(k_x, k_y)$ at $z^+ \approx 15$', fontsize=9)
-    ax_uu.set_xscale('log')
-    ax_uu.set_yscale('log')
-
-    # Plot v'v' premultiplied spectrum
-    levels_vv = get_levels(premult_vv)
-    ax_vv.contourf(LAMBDA_X_PLUS, LAMBDA_Y_PLUS, premult_vv, levels=levels_vv,
-                   norm=mpl.colors.LogNorm(), cmap='hot')
-    plot_peak(ax_vv, premult_vv, LAMBDA_X_PLUS, LAMBDA_Y_PLUS)
-    ax_vv.set_xlabel(r'$\lambda_x^+$')
-    ax_vv.set_ylabel(r'$\lambda_y^+$')
-    ax_vv.set_title(r'$k_x k_y E_{vv}(k_x, k_y)$ at $z^+ \approx 15$', fontsize=9)
-    ax_vv.set_xscale('log')
-    ax_vv.set_yscale('log')
-
-    # Plot w'w' premultiplied spectrum
-    levels_ww = get_levels(premult_ww)
-    ax_ww.contourf(LAMBDA_X_PLUS, LAMBDA_Y_PLUS, premult_ww, levels=levels_ww,
-                   norm=mpl.colors.LogNorm(), cmap='hot')
-    plot_peak(ax_ww, premult_ww, LAMBDA_X_PLUS, LAMBDA_Y_PLUS)
-    ax_ww.set_xlabel(r'$\lambda_x^+$')
-    ax_ww.set_ylabel(r'$\lambda_y^+$')
-    ax_ww.set_title(r'$k_x k_y E_{ww}(k_x, k_y)$ at $z^+ \approx 15$', fontsize=9)
-    ax_ww.set_xscale('log')
-    ax_ww.set_yscale('log')
+    for ax, E, q in ((ax_uu, premult_uu, 'uu'), (ax_vv, premult_vv, 'vv'), (ax_ww, premult_ww, 'ww')):
+        ax.contourf(LAMBDA_X_PLUS, LAMBDA_Y_PLUS, E, levels=get_levels(E),
+                    norm=mpl.colors.LogNorm(), cmap='hot')
+        plot_peak(ax, E, LAMBDA_X_PLUS, LAMBDA_Y_PLUS)
+        ax.set_title(f'$k_x k_y E_{{{q}}}$', fontsize=9)
 
     # Plot u'w' premultiplied spectrum (can be negative, use symmetric scale)
     vmax_uw = np.abs(premult_uw).max()
     levels_uw = np.linspace(-vmax_uw, vmax_uw, 20)
     ax_uw.contourf(LAMBDA_X_PLUS, LAMBDA_Y_PLUS, premult_uw, levels=levels_uw, cmap='RdBu_r')
     plot_peak(ax_uw, premult_uw, LAMBDA_X_PLUS, LAMBDA_Y_PLUS, find_min=True)
-    ax_uw.set_xlabel(r'$\lambda_x^+$')
-    ax_uw.set_ylabel(r'$\lambda_y^+$')
-    ax_uw.set_title(r'$k_x k_y E_{uw}(k_x, k_y)$ at $z^+ \approx 15$', fontsize=9)
-    ax_uw.set_xscale('log')
-    ax_uw.set_yscale('log')
+    ax_uw.set_title('$k_x k_y E_{uw}$', fontsize=9)
+
+    for ax in (ax_uu, ax_vv, ax_ww, ax_uw):
+        ax.set_xlabel(r'$\lambda_x^+$')
+        ax.set_ylabel(r'$\lambda_y^+$')
+        ax.set_xscale('log')
+        ax.set_yscale('log')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description='Plot turbulence statistics',
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    add = parser.add_argument
+    add('stats_file', help='Path to .npz statistics file')
+    add('--Re', type=float, help='Reynolds number (overrides the stats file)')
+    add('--nu', type=float, help='Kinematic viscosity (overrides the stats file)')
+    add('--Re_tau', type=float,
+        help='Friction Reynolds number, to scale with instead of the computed u_tau')
+    add('--output', help='Output file prefix (default: next to the stats file)')
+    add('--format', default='pdf', choices=['pdf', 'png', 'both'], help='Output format (default: pdf)')
+    add('--dpi', type=int, default=300, help='DPI for PNG output (default: 300)')
+    add('--checkpoint', action='store_true',
+        help='The input is a checkpoint/state file with running sums (needs --config)')
+    add('--config', help='Config file of the run (required with --checkpoint)')
+    add('--canopy-height', type=float, dest='canopy_height',
+        help='Canopy height h: normalize by u_tau,out from the TOTAL stress at z=h (Monti '
+             'et al. 2022), report Re_tau,in / Re_tau,out and mark z=h')
+    add('--reference', metavar='NAME|PATH',
+        help='Overlay published DNS profiles. Bundled datasets: '
+             + ', '.join(sorted(REFERENCE_DATASETS))
+             + '. Or a path to a CSV in the same format (see scripts/fetch_reference_data.py). '
+               'These are CLOSED-channel data: on an open channel expect agreement near the '
+               'wall and a physical difference toward the centreline.')
+    add('--full-channel', action='store_true', dest='full_channel',
+        help='Closed channel: plot the whole depth, not folded to the lower half, which is '
+             'what the bundled half-channel references compare with')
+    add('--open-channel', action='store_true', dest='open_channel',
+        help='Free-slip top wall (delta = Lz, ONE wall). Otherwise taken from the stats file '
+             'or from --config')
+    args = parser.parse_args()
+    if args.checkpoint and args.config is None:
+        parser.error("--config is required when using --checkpoint")
+    return args
+
+
+def load_statistics(args, config):
+    """Means from a statistics file or from the running sums of a checkpoint.
+
+    Returns a namespace: z, U, uu, vv, ww, uw; kx, ky and E (the four spectra, or None);
+    n_samples; nu and u_tau if recorded; the open file as `data`.
+    """
+    data = np.load(args.stats_file)
+    s = SimpleNamespace(data=data, n_samples=int(data['n_samples']), kx=None, ky=None, E=None)
+    stresses, spectra = ('uu', 'vv', 'ww', 'uw'), ('uu', 'vv', 'ww', 'uw')
+    if args.checkpoint:
+        print("  Processing checkpoint file (running sums)...")
+        if s.n_samples == 0:
+            raise SystemExit("Error: n_samples is 0 in checkpoint file.")
+        s.U = data['U_sum'] / s.n_samples
+        # must match TurbulenceStats.finalize_statistics(), or checkpoint figures and
+        # final figures would disagree
+        s.uu, s.vv, s.ww, s.uw = _add_plane_mean_variance(
+            data, s.n_samples, s.U, *(data[f'{q}_sum'] / s.n_samples for q in stresses))
+        s.E = [data[f'E_{q}_2d_sum'] / s.n_samples for q in spectra]
+        s.z, s.kx, s.ky = reconstruct_grid(config, *(int(data[n]) for n in ('nx', 'ny', 'nz')))
+        if 'z_c' in data.files:
+            s.z = data['z_c']               # newer files carry the grid: prefer it
+    else:
+        s.z, s.U = data['z_c'], data['U_mean']
+        s.uu, s.vv, s.ww, s.uw = (data[f'{q}_mean'] for q in stresses)
+        # Spectra are optional: a file converted from another solver's output
+        # (scripts/cans_stats_to_npz.py) carries the profiles only.
+        if 'kx' in data.files:
+            s.kx, s.ky = data['kx'], data['ky']
+            s.E = [data[f'E_{q}_2d'] for q in spectra]
+        else:
+            print("  (no 2D spectra in this file -- profile plots only)")
+    s.nu = float(data['nu']) if 'nu' in data.files and not args.checkpoint else None
+    s.u_tau = float(data['u_tau']) if 'u_tau' in data.files else None
+    return s
+
+
+def set_geometry(s, args, config):
+    """Adds Lz, delta and open (free-slip top). What the solver recorded wins."""
+    files = s.data.files
+    s.open = args.open_channel
+    if 'top_wall_bc_type' in files:
+        s.open = str(s.data['top_wall_bc_type']) == 'neumann'
+        if s.open:
+            print("  Open channel: recorded in the statistics file (top_wall_bc_type = neumann)")
+    elif not s.open and config:
+        top = (config.get('boundary_conditions') or {}).get('top_wall') or {}
+        s.open = top.get('type') == 'neumann'
+        if s.open:
+            print("  Detected open channel from config (boundary_conditions.top_wall.type: neumann)")
+    # A no-slip top has a small velocity in the last cell.
+    if not s.open and abs(s.U[-1]) > 0.25 * np.max(np.abs(s.U)):
+        print(f"\n  WARNING: U at the top of the domain is {s.U[-1]:.4f}, "
+              f"{s.U[-1] / np.max(np.abs(s.U)):.0%} of the maximum: a free surface, not a wall.\n"
+              f"           Taking it as a wall inflates u_tau several-fold. Pass --open-channel\n"
+              f"           (or --config with top_wall.type: neumann) if this is an open channel.\n")
+
+    if 'Lz' in files:
+        s.Lz, how = float(s.data['Lz']), 'recorded by the solver'
+    elif 'dz_f' in files:
+        s.Lz, how = float(np.sum(s.data['dz_f'])), 'exact, from dz_f'
+    else:
+        s.Lz, how = s.z[0] + s.z[-1], 'ESTIMATED from z_c -- assumes a symmetric grid'
+    print(f"  Domain height Lz = {s.Lz:.6f} ({how})")
+    if 'delta' in files:
+        s.delta, how = float(s.data['delta']), 'recorded by the solver'
+    else:
+        s.delta, how = (s.Lz, 'open channel') if s.open else (s.Lz / 2, 'closed channel')
+    print(f"  delta = {s.delta:.6f} ({how})")
+
+
+def fold_about_centreline(s):
+    """Average the two halves of a closed channel: twice the samples for free.
+
+    <u'w'> is ODD about the centreline, U and the normal stresses are even. Before
+    compute_dUdz, or the total-stress balance would mix folded and unfolded terms.
+    """
+    mirror = lambda a: np.interp((2.0 * s.delta - s.z)[::-1], s.z, a)[::-1]
+    for q, sign in (('U', 1), ('uu', 1), ('vv', 1), ('ww', 1), ('uw', -1)):
+        a = getattr(s, q)
+        setattr(s, q, 0.5 * (a + sign * mirror(a)))
+    print("  Closed channel: folded about the centreline "
+          "(2x the samples; <u'w'> as odd, the rest as even)")
+
+
+def keep_lower_half(s):
+    """The references are half-channel profiles, z/delta = 0..1. After compute_dUdz, so
+    that the derivative at the centreline is still two-sided."""
+    s.shown = s.z <= s.delta * (1.0 + 1e-12)
+    print(f"  Closed channel: plotting the lower half only ({int(s.shown.sum())} of {len(s.z)} "
+          f"points). Use --full-channel to override.")
+    for q in ('z', 'U', 'uu', 'vv', 'ww', 'uw', 'dUdz'):
+        setattr(s, q, getattr(s, q)[s.shown])
+
+
+def choose_viscosity(s, args, config):
+    """Command line, then statistics file, then config."""
+    if args.Re is not None:
+        s.nu, how = 1.0 / args.Re, '--Re'
+    elif args.nu is not None:
+        s.nu, how = args.nu, '--nu'
+    elif s.nu is not None:
+        how = 'stats file'
+    elif config and 'Re' in config.get('flow', {}):
+        s.nu, how = 1.0 / config['flow']['Re'], 'config file'
+    else:
+        raise SystemExit("Error: nu not found: give --Re, --nu or --config.")
+    print(f"  Using nu from {how}: {s.nu:.6e}")
+
+
+def choose_friction_velocity(s, args):
+    """u_tau from the mean velocity gradient at the wall, unless --Re_tau is given."""
+    recorded = s.u_tau
+    u_tau = np.sqrt(s.nu * s.dUdz_bottom)
+    if not s.open:
+        # (open channel: the "top wall" value would be the free surface)
+        u_tau = 0.5 * (u_tau + np.sqrt(s.nu * abs(s.dUdz_top)))
+    Re_tau = u_tau * s.delta / s.nu
+    print(f"\n  From dU/dz at the wall:  u_tau = {u_tau:.6e}, Re_tau = {Re_tau:.2f}")
+    if recorded is not None:
+        print(f"  In the stats file:       u_tau = {recorded:.6e}, Re_tau = {recorded * s.delta / s.nu:.2f}")
+    s.u_tau = u_tau
+    if args.Re_tau is not None:
+        s.u_tau = args.Re_tau * s.nu / s.delta
+        print(f"  Scaling with --Re_tau {args.Re_tau:.2f}: u_tau = {s.u_tau:.6e} "
+              f"(computed value is {abs(Re_tau - args.Re_tau) / args.Re_tau:.2%} off)")
+    print(f"  Number of samples: {s.n_samples}")
+
+    if s.h is not None:
+        # Monti et al. (2022): H = Lz - h, u_tau,in from the bed shear and u_tau,out from
+        # the TOTAL stress at the canopy tips.
+        H = s.Lz - s.h
+        u_in = np.sqrt(max(s.nu * s.dUdz_bottom, 0.0))
+        u_out = np.sqrt(max(float(np.interp(s.h, s.z, s.nu * s.dUdz - s.uw)), 0.0))
+        print(f"\n  Canopy conventions (h = {s.h}, H = {H:.4f}):")
+        print(f"    u_tau,in  (bed shear)          = {u_in:.6e}  ->  Re_tau,in  = {u_in * H / s.nu:.1f}")
+        print(f"    u_tau,out (total stress at h)  = {u_out:.6e}  ->  Re_tau,out = {u_out * H / s.nu:.1f}")
+        if args.Re_tau is None:
+            s.u_tau = u_out
+            print("    Normalizing profiles with u_tau,out (pass --Re_tau to override)")
+
+
+def _axes(figsize, title, rows=1, cols=1, **spacing):
+    """A figure with a title and rows x cols axes, as a flat list."""
+    fig = plt.figure(figsize=figsize)
+    gs = fig.add_gridspec(rows, cols, **spacing)
+    fig.suptitle(title, fontsize=12)
+    return fig, [fig.add_subplot(gs[r, c]) for r in range(rows) for c in range(cols)]
+
+
+def _mark_tips(s, *axes, vertical=None):
+    """Dashed line at the canopy height: across z+ axes, or along a physical z axis."""
+    if s.h is None:
+        return
+    style = dict(color='gray', linestyle='--', linewidth=1, alpha=0.8)
+    for ax in axes:
+        ax.axvline(s.h * s.u_tau / s.nu, **style)
+    if vertical is not None:
+        vertical.axhline(s.h, **style)
+
+
+def make_profile_figures(s, ref):
+    """Yields (figure, file tag)."""
+    fig, (outer, inner) = _axes((12, 5), 'Mean Velocity Profile', 1, 2, hspace=0.3, wspace=0.3)
+    plot_mean_velocity(s.z, s.U, s.u_tau, s.nu, outer, inner, ref=ref)
+    _mark_tips(s, inner, vertical=outer)
+    yield fig, 'velocity'
+
+    fig, (ax,) = _axes((8, 6), 'RMS Velocity Fluctuations')
+    plot_reynolds_stresses_normal(s.z, s.uu, s.vv, s.ww, s.u_tau, s.nu, ax, ref=ref)
+    _mark_tips(s, ax)
+    yield fig, 'normal_stresses'
+
+    fig, (shear, grad) = _axes((10, 5), 'Shear Stress and Mean Velocity Gradient', 1, 2,
+                               hspace=0.3, wspace=0.4)
+    plot_shear_vorticity(s.z, s.uw, s.dUdz, s.u_tau, s.nu, shear, grad, ref=ref, delta=s.delta)
+    _mark_tips(s, shear, grad)
+    yield fig, 'shear_vorticity'
+
+    fig, (ax,) = _axes((6, 6), 'Total Stress Decomposition')
+    plot_total_stress_decomposition(s.z, s.uw, s.dUdz, s.u_tau, s.nu, ax,
+                                    delta=s.delta, open_channel=s.open)
+    _mark_tips(s, ax)
+    yield fig, 'total_stress'
+
+
+def make_spectra_figures(s):
+    """One figure per stored plane. Yields nothing for a file without spectra."""
+    if s.kx is None:
+        return
+    KX, KY = np.meshgrid(s.kx, s.ky, indexing='ij')
+    premultiplied = [KX * KY * E for E in s.E]
+    if 'spectra_z' in s.data.files:
+        planes = [([E[i] for E in premultiplied], f'$z = {z:.3f}$', f'spectra_2d_z{z:.3f}')
+                  for i, z in enumerate(s.data['spectra_z'])]
+    else:                               # the two near-wall planes of a closed channel
+        where = '$z^+ \\approx 15$'
+        if 'z_plus_target' in s.data.files:     # the key holds the INDEX of the plane
+            z = s.data['z_c'][int(s.data['z_plus_target']) - 1]
+            where = f'$z^+ = {z * s.u_tau / s.nu:.1f}$'
+        planes = [(premultiplied, where, 'spectra_2d')]
+    for E, where, tag in planes:
+        if min(q.max() for q in E[:3]) <= 0:
+            print(f"  (no fluctuations at {where}: spectra skipped)")
+            continue
+        fig, axes = _axes((12, 10), f'2D Premultiplied Spectra at {where}', 2, 2,
+                          hspace=0.35, wspace=0.35)
+        plot_2d_spectra_wavelength(s.kx, s.ky, *E, *axes, s.u_tau, s.nu)
+        yield fig, tag
+
+
+def make_extra_figures(s):
+    """Skewness and canopy drag, for the final statistics files that have them."""
+    data = s.data
+    if 'uuu_mean' in data.files:
+        fig, (ax,) = _axes((6, 6), 'Velocity Skewness')
+        for q, var, style, label in (('uuu', s.uu, 'k-', '$S_u$'), ('www', s.ww, 'C3-', '$S_w$')):
+            with np.errstate(divide='ignore', invalid='ignore'):
+                skewness = data[f'{q}_mean'][s.shown] / np.maximum(var, 1e-300) ** 1.5
+            ax.plot(skewness, s.z, style, lw=2.2, label=label)
+        ax.axvline(0, color='gray', lw=0.8)
+        _mark_tips(s, vertical=ax)
+        ax.set_xlabel('skewness')
+        ax.set_ylabel('$z$')
+        ax.legend()
+        ax.grid(alpha=0.3)
+        yield fig, 'skewness'
+    if 'fx_profile_mean' in data.files and np.abs(data['fx_profile_mean']).max() > 0:
+        area = float(data['Lx']) * float(data['Ly'])
+        fig, (ax,) = _axes((6, 6), 'Canopy Drag Profile')
+        ax.plot((-data['fx_profile_mean'] / (area * data['dz_f']))[s.shown], s.z, 'k-', lw=2.2)
+        _mark_tips(s, vertical=ax)
+        if s.h is not None:
+            ax.set_ylim(0, 1.6 * s.h)
+        ax.set_xlabel(r'$-\langle f_x \rangle$ (drag density)')
+        ax.set_ylabel('$z$')
+        ax.grid(alpha=0.3)
+        yield fig, 'canopy_drag_profile'
 
 
 def main():
-    # Parse command line arguments
-    parser = argparse.ArgumentParser(
-        description='Plot turbulence statistics',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__
-    )
-
-    parser.add_argument('stats_file', help='Path to .npz statistics file')
-    parser.add_argument('--Re', type=float, help='Reynolds number (optional, overrides value in stats file)')
-    parser.add_argument('--nu', type=float, help='Kinematic viscosity (optional, overrides value in stats file)')
-    parser.add_argument('--Re_tau', type=float, help='Friction Reynolds number (optional, used to compute u_tau)')
-    parser.add_argument('--output', default=None, help='Output file prefix (default: derived from stats_file, saved in same directory)')
-    parser.add_argument('--format', default='pdf', choices=['pdf', 'png', 'both'],
-                       help='Output format (default: pdf)')
-    parser.add_argument('--dpi', type=int, default=300, help='DPI for PNG output (default: 300)')
-    parser.add_argument('--checkpoint', action='store_true',
-                       help='Input file is a checkpoint/state file with running sums (will divide by n_samples)')
-    parser.add_argument('--config', default=None, help='Config file (required when using --checkpoint)')
-    parser.add_argument('--canopy-height', type=float, default=None, dest='canopy_height',
-                       help='Canopy height h (open-channel canopy run): normalize by '
-                            'u_tau,out from the TOTAL stress at z=h (Monti et al. 2022 '
-                            'convention), report Re_tau,in / Re_tau,out and mark z=h')
-    parser.add_argument('--reference', default=None, metavar='NAME|PATH',
-                       help='Overlay published DNS profiles. Bundled datasets: '
-                            + ', '.join(sorted(REFERENCE_DATASETS))
-                            + '. Or give a path to a CSV in the same format '
-                              '(see scripts/fetch_reference_data.py). NOTE these '
-                              'are CLOSED-channel data: on an open channel expect '
-                              'agreement near the wall and a physical difference '
-                              'toward the centreline.')
-
-    parser.add_argument('--full-channel', action='store_true', dest='full_channel',
-                       help='For a closed channel, plot the whole 0..2delta depth '
-                            'instead of just the lower half. The bundled reference '
-                            'data are half-channel profiles, so the default (lower '
-                            'half) is what makes the overlay comparable.')
-    parser.add_argument('--open-channel', action='store_true', dest='open_channel',
-                       help='Free-slip/symmetry top wall (delta = Lz, ONE wall). '
-                            'Auto-detected from --config when boundary_conditions.'
-                            'top_wall.type is neumann, and from the profile itself; '
-                            'this flag forces it.')
-
-    args = parser.parse_args()
-
+    args = parse_args()
+    config = None
+    if args.config is not None:
+        with open(args.config) as f:
+            config = yaml.safe_load(f) or {}
     ref = load_reference(args.reference) if args.reference else None
 
-    # Open-channel detection. Explicit flag wins; otherwise read the config.
-    open_channel = args.open_channel
-    if not open_channel and args.config is not None:
-        try:
-            with open(args.config, 'r') as _fh:
-                _cfg = yaml.safe_load(_fh) or {}
-            _bc = (_cfg.get('boundary_conditions') or {}).get('top_wall') or {}
-            if _bc.get('type') == 'neumann':
-                open_channel = True
-                print("  Detected open channel from config "
-                      "(boundary_conditions.top_wall.type: neumann)")
-        except (OSError, yaml.YAMLError):
-            pass
-
-    # Validate that --config is provided when using --checkpoint
-    if args.checkpoint and args.config is None:
-        parser.error("--config is required when using --checkpoint")
-
-    # Determine output directory and prefix
-    stats_dir = os.path.dirname(args.stats_file)
-    stats_base = os.path.splitext(os.path.basename(args.stats_file))[0]
-
-    if args.output is None:
-        # Default: save in same directory as stats file with name derived from it
-        if stats_dir:
-            output_prefix = os.path.join(stats_dir, f"{stats_base}_plots")
-        else:
-            output_prefix = f"{stats_base}_plots"
-    else:
-        # User specified output prefix (use as-is)
-        output_prefix = args.output
-
-    # Load statistics
     print(f"Loading statistics from: {args.stats_file}")
-    data = np.load(args.stats_file)
+    s = load_statistics(args, config)
+    s.h = args.canopy_height
+    set_geometry(s, args, config)
+    s.shown = np.ones(len(s.z), dtype=bool)
+    half = not s.open and not args.full_channel
+    if half:
+        fold_about_centreline(s)
+    s.dUdz, s.dUdz_bottom, s.dUdz_top = compute_dUdz(s.U, s.z, s.Lz, open_channel=s.open)
+    if half:
+        keep_lower_half(s)
+    choose_viscosity(s, args, config)
+    choose_friction_velocity(s, args)
 
-    if args.checkpoint:
-        print("  Processing checkpoint file (running sums)...")
-        n_samples = int(data['n_samples'])
-        if n_samples == 0:
-            print("Error: n_samples is 0 in checkpoint file.")
-            return 1
-        
-        # Load sums and compute means
-        U_mean = data['U_sum'] / n_samples
-        uu_mean = data['uu_sum'] / n_samples
-        vv_mean = data['vv_sum'] / n_samples
-        ww_mean = data['ww_sum'] / n_samples
-        uw_mean = data['uw_sum'] / n_samples
-
-        # The stresses are accumulated about the INSTANTANEOUS plane mean, so the
-        # variance of that plane mean over time has to be added back to recover a
-        # Reynolds stress (see torchannel/turbstats.py). It affects u'u' and v'v'
-        # only: continuity plus periodicity pin the plane mean of w to zero, so
-        # w'w' and <u'w'> are unchanged unless a wall velocity is imposed. This
-        # must match finalize_statistics() exactly, or checkpoint figures and
-        # final figures would disagree.
-        uu_mean, vv_mean, ww_mean, uw_mean = _add_plane_mean_variance(
-            data, n_samples, U_mean, uu_mean, vv_mean, ww_mean, uw_mean)
-
-
-        # Load 2D spectra sums and compute means
-        E_uu_2d = data['E_uu_2d_sum'] / n_samples
-        E_vv_2d = data['E_vv_2d_sum'] / n_samples
-        E_ww_2d = data['E_ww_2d_sum'] / n_samples
-        E_uw_2d = data['E_uw_2d_sum'] / n_samples
-        
-        # Reconstruct grid from config
-        nx = int(data['nx'])
-        ny = int(data['ny'])
-        nz = int(data['nz'])
-        print(f"  Reconstructing grid for nx={nx}, ny={ny}, nz={nz} from config...")
-        z_c, kx, ky = reconstruct_grid_from_config(args.config, nx, ny, nz)
-        if 'z_c' in data.files:
-            # newer state files carry the grid truth; prefer it
-            z_c = data['z_c']
-        
-        # Checkpoint files might not have nu/u_tau, so we rely on args or config later
-        # But we can try to get them if they exist (unlikely in simple checkpoint)
-        nu_from_file = None
-        u_tau_from_file = None
-        
-    else:
-        # Standard statistics file
-        # Extract data (z_c should already be interior points only, no ghost cells)
-        z_c = data['z_c']
-        U_mean = data['U_mean']
-        uu_mean = data['uu_mean']
-        vv_mean = data['vv_mean']
-        ww_mean = data['ww_mean']
-        uw_mean = data['uw_mean']
-        # Spectra are OPTIONAL: a file converted from another solver's output
-        # (scripts/cans_stats_to_npz.py) carries the profiles but no 2D spectra.
-        # Everything else plots identically, which is the point -- the two codes
-        # are then drawn by the same code path on the same axes.
-        if 'kx' in data.files:
-            kx = data['kx']
-            ky = data['ky']
-            E_uu_2d = data['E_uu_2d']
-            E_vv_2d = data['E_vv_2d']
-            E_ww_2d = data['E_ww_2d']
-            E_uw_2d = data['E_uw_2d']
-        else:
-            kx = ky = None
-            E_uu_2d = E_vv_2d = E_ww_2d = E_uw_2d = None
-            print("  (no 2D spectra in this file -- profile plots only)")
-        n_samples = int(data['n_samples'])
-        
-        nu_from_file = data.get('nu', None)
-        u_tau_from_file = data.get('u_tau', None)
-
-    # dz_f sums to Lz exactly; both file kinds may carry it.
-    dz_f_from_file = data['dz_f'] if 'dz_f' in data.files else None
-
-    # Geometry recorded by the solver. Files written before this was added lack
-    # these keys, hence the fallbacks below -- but when present they are the
-    # truth and override both the config and the auto-detection heuristic.
-    Lz_from_file = float(data['Lz']) if 'Lz' in data.files else None
-    delta_from_file = float(data['delta']) if 'delta' in data.files else None
-    if 'top_wall_bc_type' in data.files:
-        bc_recorded = str(data['top_wall_bc_type'])
-        if bc_recorded == 'neumann' and not open_channel:
-            print("  Open channel: recorded in the statistics file "
-                  "(top_wall_bc_type = neumann)")
-        open_channel = (bc_recorded == 'neumann')
-
-    # Profile-based sanity check. On a closed channel U_mean[-1] is a near-wall
-    # value and so is small; a large one means a free-slip top that was not
-    # declared, which would silently inflate u_tau.
-    if not open_channel and len(U_mean) > 2:
-        if abs(U_mean[-1]) > 0.25 * float(np.max(np.abs(U_mean))):
-            print(f"\n  WARNING: U_mean at the top of the domain is "
-                  f"{U_mean[-1]:.4f}, which is {U_mean[-1] / np.max(np.abs(U_mean)):.0%} "
-                  f"of the profile maximum.\n"
-                  f"           That is a free surface, not a no-slip wall. Treating "
-                  f"it as a wall folds the\n"
-                  f"           free-surface gradient into u_tau and inflates it "
-                  f"several-fold. Pass --open-channel\n"
-                  f"           (or --config with top_wall.type: neumann) if this "
-                  f"is an open-channel run.\n")
-
-    # Compute domain parameters.
-    # z_c[0] + z_c[-1] is only equal to Lz on a SYMMETRIC grid; with 'bottom' or
-    # 'double' stretching it is not (0.9915 vs 1.0 on the Re_tau=180 open-channel
-    # case). dz_f sums to Lz exactly, so prefer it when the file has it.
-    # Prefer what the solver recorded; fall back only for older files.
-    if Lz_from_file is not None:
-        Lz = Lz_from_file
-        print(f"  Domain height Lz = {Lz:.6f} (recorded by the solver)")
-    elif dz_f_from_file is not None:
-        Lz = float(np.sum(dz_f_from_file))
-        print(f"  Domain height Lz = {Lz:.6f} (exact, from dz_f)")
-    else:
-        Lz = z_c[0] + z_c[-1]
-        print(f"  Domain height Lz = {Lz:.6f} (ESTIMATED from z_c -- assumes a "
-              f"symmetric grid; rerun to record it)")
-
-    # delta is BC-dependent: Lz/2 for a closed channel (two walls), Lz for an
-    # open channel, Lz - h for a canopy. The solver already knows which, so use
-    # its value rather than re-deriving one. The canopy branch below may still
-    # override with the Monti convention when --canopy-height is given.
-    if delta_from_file is not None:
-        delta = delta_from_file
-        print(f"  delta = {delta:.6f} (recorded by the solver)")
-    else:
-        delta = Lz if open_channel else Lz / 2
-        if open_channel:
-            print(f"  Open channel (free-slip top): delta = Lz = {delta:.6f}")
-
-    # --- closed channel: FOLD about the centreline ------------------------
-    # The two halves are statistically identical, so averaging them doubles the
-    # effective sample count at no cost. That matters most for the slowest
-    # quantity in the dataset: the large-scale streamwise energy in the log
-    # layer, which is where the residual disagreement with MKM sits.
-    # This must precede compute_dUdz -- folding <u'w'> while leaving the viscous
-    # term unfolded would make the total-stress balance inconsistent.
-    # <u'w'> is ODD about the centreline; U and the normal stresses are even.
-    if not open_channel and not args.full_channel:
-        _mirror = lambda a: np.interp((2.0 * delta - z_c)[::-1], z_c, a)[::-1]
-        U_mean = 0.5 * (U_mean + _mirror(U_mean))
-        uu_mean = 0.5 * (uu_mean + _mirror(uu_mean))
-        vv_mean = 0.5 * (vv_mean + _mirror(vv_mean))
-        ww_mean = 0.5 * (ww_mean + _mirror(ww_mean))
-        uw_mean = 0.5 * (uw_mean - _mirror(uw_mean))
-        print("  Closed channel: folded about the centreline "
-              "(2x the samples; <u'w'> as odd, the rest as even)")
-
-    # Compute dU/dz correctly from U_mean (ignore dUdz_mean from file)
-    # Note: omega_y_mean ≈ dU/dz since dW/dx = 0 statistically
-    # Now using augmented grid with wall points for better accuracy
-    dUdz_mean, dUdz_wall_bot, dUdz_wall_top = compute_dUdz(
-        U_mean, z_c, Lz, open_channel=open_channel)
-    print(f"  Computed dU/dz from U_mean profile (with augmented wall points)")
-
-    # --- closed channel: show only the lower half -------------------------
-    # The bundled references (MKM, Lee & Moser) are HALF-channel profiles,
-    # z/delta = 0..1. Plotting a full channel over 0..2delta against them puts
-    # the two on different abscissae and makes a correct antisymmetric total
-    # stress look wrong. dU/dz is computed on the FULL profile first, above, so
-    # the centreline derivative is still two-sided and correct.
-    if not open_channel and not args.full_channel:
-        half = z_c <= delta * (1.0 + 1e-12)
-        n_half = int(half.sum())
-        print(f"  Closed channel: plotting the lower half only "
-              f"({n_half} of {len(z_c)} points, z <= delta = {delta:.4f}). "
-              f"Use --full-channel to override.")
-        z_c = z_c[half]
-        U_mean = U_mean[half]
-        uu_mean = uu_mean[half]; vv_mean = vv_mean[half]
-        ww_mean = ww_mean[half]; uw_mean = uw_mean[half]
-        dUdz_mean = dUdz_mean[half]
-        _half_mask = half
-    else:
-        _half_mask = None
-
-    # Premultiply spectra: kx * ky * E(kx, ky). Skipped when the file carries no
-    # spectra (see above); the spectra figures are then simply not produced.
-    if kx is not None:
-        KX, KY = np.meshgrid(kx, ky, indexing='ij')
-        premult_uu = KX * KY * E_uu_2d
-        premult_vv = KX * KY * E_vv_2d
-        premult_ww = KX * KY * E_ww_2d
-        premult_uw = KX * KY * E_uw_2d
-    else:
-        premult_uu = premult_vv = premult_ww = premult_uw = None
-
-    # Determine nu (prefer command line, fallback to file, error if neither)
-    if args.Re is not None:
-        nu = 1.0 / args.Re
-        print(f"  Using nu from --Re: {nu:.6e}")
-    elif args.nu is not None:
-        nu = args.nu
-        print(f"  Using nu from --nu: {nu:.6e}")
-    elif nu_from_file is not None:
-        nu = float(nu_from_file)
-        print(f"  Using nu from stats file: {nu:.6e}")
-    elif args.config is not None:
-        # Try to get nu from config if provided
-        with open(args.config, 'r') as f:
-            config = yaml.safe_load(f)
-            if 'flow' in config and 'Re' in config['flow']:
-                nu = 1.0 / config['flow']['Re']
-                print(f"  Using nu from config file: {nu:.6e}")
-            else:
-                print("Error: nu not found in config file.")
-                return 1
-    else:
-        print("Error: nu not found in stats file and no --Re, --nu, or --config provided.")
-        return 1
-
-    # ALWAYS compute u_tau from mean velocity gradient AT THE WALL
-    # At the wall: omega_y ≈ dU/dz (since dW/dx = 0 statistically)
-    # Wall shear stress: tau_wall = nu * dU/dz|_wall
-    # Therefore: u_tau^2 = nu * dU/dz|_wall
-    # Use the wall derivatives computed from augmented grid
-    
-    # Bottom wall: dU/dz > 0
-    tau_wall_bot = nu * dUdz_wall_bot
-    
-    # Top wall: dU/dz < 0 (velocity goes from + to 0 as z increases to Lz? No, symmetric profile)
-    # Wait, in channel flow U is positive in middle, 0 at walls.
-    # At bottom (z=0), U increases, so dU/dz > 0.
-    # At top (z=Lz), U decreases to 0, so dU/dz < 0.
-    # So shear stress magnitude is |tau|.
-    tau_wall_top = nu * abs(dUdz_wall_top)
-
-    u_tau_bot = np.sqrt(tau_wall_bot)
-    u_tau_top = np.sqrt(tau_wall_top)
-
-    if open_channel:
-        # One wall only. Averaging in a "top wall" value here would fold in the
-        # free-surface gradient and inflate u_tau by a large factor.
-        u_tau_from_data = u_tau_bot
-    else:
-        u_tau_from_data = 0.5 * (u_tau_bot + u_tau_top)
-    Re_tau_from_data = u_tau_from_data * delta / nu
-
-    # Determine u_tau for plotting/scaling
-    # Priority: 1) --Re_tau argument, 2) computed from data
-    # (File value is ignored for scaling but printed for comparison)
-    
-    if args.Re_tau is not None:
-        # Use target value from command line
-        u_tau = args.Re_tau * nu / delta
-        print(f"  Using u_tau from --Re_tau: u_tau = Re_tau * nu / delta = {u_tau:.6e}")
-        print(f"  (Lz = {Lz:.6f}, delta = {delta:.6f})")
-        print(f"  Target Re_tau = {args.Re_tau:.2f}")
-    else:
-        # Always use computed value (even if file has one)
-        u_tau = u_tau_from_data
-        print(f"  Using u_tau computed from Reynolds stress (dU/dz at wall)")
-        
-        if u_tau_from_file is not None:
-             u_tau_file = float(u_tau_from_file)
-             Re_tau_file = u_tau_file * delta / nu
-             print(f"  (Value in stats file: u_tau = {u_tau_file:.6e}, Re_tau = {Re_tau_file:.2f})")
-
-    # Display computed Re_tau as convergence check
-    print(f"\n  Convergence check (from mean velocity gradient dU/dz near wall):")
-    print(f"    u_tau (computed) = {u_tau_from_data:.6e}")
-    print(f"    Re_tau (computed) = {Re_tau_from_data:.2f}")
-
-    if args.Re_tau is not None or u_tau_from_file is not None:
-        # Show comparison if target was specified
-        Re_tau_target = args.Re_tau if args.Re_tau is not None else u_tau * delta / nu
-        error = abs(Re_tau_from_data - Re_tau_target) / Re_tau_target * 100
-        print(f"    Error from target = {error:.2f}%")
-
-    print(f"  Number of samples: {n_samples}")
-
-    # Canopy conventions (Monti et al. 2022): friction velocities from the
-    # stress profile. Height convention: H = outer region height (tip to free
-    # surface) = Lz - h; total channel height Lz = H + h. Re numbers use H.
-    canopy_h = args.canopy_height
-    if canopy_h is not None:
-        H = Lz - canopy_h
-        # Total stress profile: tau(z) = nu dU/dz - <u'w'>
-        tau_total = nu * dUdz_mean - uw_mean
-        # Re_tau,in: bed shear stress
-        u_tau_in = np.sqrt(max(nu * dUdz_wall_bot, 0.0))
-        # Re_tau,out: TOTAL stress interpolated at the canopy tip z = h
-        tau_tip = float(np.interp(canopy_h, z_c, tau_total))
-        u_tau_out = np.sqrt(max(tau_tip, 0.0))
-        print(f"\n  Canopy conventions (h = {canopy_h}, H = {H:.4f}):")
-        print(f"    u_tau,in  (bed shear)          = {u_tau_in:.6e}  ->  Re_tau,in  = {u_tau_in * H / nu:.1f}")
-        print(f"    u_tau,out (total stress at h)  = {u_tau_out:.6e}  ->  Re_tau,out = {u_tau_out * H / nu:.1f}")
-        if args.Re_tau is None:
-            u_tau = u_tau_out
-            print(f"    Normalizing profiles with u_tau,out (pass --Re_tau to override)")
-
-    # Figure 1: Mean velocity profiles (2 subplots)
-    fig1 = plt.figure(figsize=(12, 5))
-    gs1 = fig1.add_gridspec(1, 2, hspace=0.3, wspace=0.3)
-
-    ax_U_outer = fig1.add_subplot(gs1[0, 0])
-    ax_U_inner = fig1.add_subplot(gs1[0, 1])
-
-    plot_mean_velocity(z_c, U_mean, u_tau, nu, ax_U_outer, ax_U_inner, ref=ref)
-    fig1.suptitle('Mean Velocity Profile', fontsize=12)
-    if canopy_h is not None:
-        # outer plot: U on x, z on y -> horizontal tip line; inner plot: z+ on x
-        ax_U_outer.axhline(canopy_h, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-        ax_U_inner.axvline(canopy_h * u_tau / nu, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-
-    # Figure 2: Normal Reynolds stresses (1 subplot)
-    fig2 = plt.figure(figsize=(8, 6))
-    ax_stresses = fig2.add_subplot(111)
-
-    plot_reynolds_stresses_normal(z_c, uu_mean, vv_mean, ww_mean, u_tau, nu, ax_stresses, ref=ref)
-    fig2.suptitle('RMS Velocity Fluctuations', fontsize=12)
-    if canopy_h is not None:
-        ax_stresses.axvline(canopy_h * u_tau / nu, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-
-    # Figure 3: Shear stress and vorticity (2 square subplots)
-    fig3 = plt.figure(figsize=(10, 5))
-    gs3 = fig3.add_gridspec(1, 2, hspace=0.3, wspace=0.4)
-
-    ax_uw = fig3.add_subplot(gs3[0, 0])
-    ax_omega = fig3.add_subplot(gs3[0, 1])
-
-    plot_shear_vorticity(z_c, uw_mean, dUdz_mean, u_tau, nu, ax_uw, ax_omega, ref=ref, delta=delta)
-    fig3.suptitle('Shear Stress and Mean Velocity Gradient', fontsize=12)
-    if canopy_h is not None:
-        ax_uw.axvline(canopy_h * u_tau / nu, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-        ax_omega.axvline(canopy_h * u_tau / nu, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-
-    # Figure 4: 2D premultiplied spectra (4 subplots)
-    # Multi-plane mode (canopy runs): one figure per stored plane
-    spectra_z = None
-    if not args.checkpoint and 'spectra_z' in data.files:
-        spectra_z = data['spectra_z']
-    # No spectra in the file at all (e.g. converted from CaNS, whose out1d_chan
-    elif args.checkpoint and 'spectra_z' in data.files:
-        spectra_z = data['spectra_z']
-    # No spectra in the file at all (e.g. converted from CaNS, whose out1d_chan
-    # writes profiles only) -- skip figure 4 entirely; the profiles are unaffected.
-    _no_spectra = kx is None
-
-    spectra_figs = []   # list of (fig, filename_tag)
-    if _no_spectra:
-        fig4, spectra_figs = None, []
-    elif spectra_z is not None:
-        for i, z_pl in enumerate(spectra_z):
-            figS = plt.figure(figsize=(12, 10))
-            gsS = figS.add_gridspec(2, 2, hspace=0.35, wspace=0.35)
-            axs = [figS.add_subplot(gsS[r, c]) for r in (0, 1) for c in (0, 1)]
-            plot_2d_spectra_wavelength(kx, ky, premult_uu[i], premult_vv[i],
-                                       premult_ww[i], premult_uw[i],
-                                       axs[0], axs[1], axs[2], axs[3], u_tau, nu)
-            figS.suptitle(f'2D Premultiplied Spectra at $z = {z_pl:.3f}$',
-                          fontsize=12)
-            spectra_figs.append((figS, f"spectra_2d_z{z_pl:.3f}"))
-        fig4 = None
-    else:
-        fig4 = plt.figure(figsize=(12, 10))
-        gs4 = fig4.add_gridspec(2, 2, hspace=0.35, wspace=0.35)
-
-        ax_premult_uu = fig4.add_subplot(gs4[0, 0])
-        ax_premult_vv = fig4.add_subplot(gs4[0, 1])
-        ax_premult_ww = fig4.add_subplot(gs4[1, 0])
-        ax_premult_uw = fig4.add_subplot(gs4[1, 1])
-
-        plot_2d_spectra_wavelength(kx, ky, premult_uu, premult_vv, premult_ww, premult_uw,
-                                   ax_premult_uu, ax_premult_vv, ax_premult_ww, ax_premult_uw,
-                                   u_tau, nu)
-        fig4.suptitle('2D Premultiplied Spectra at $z^+ \\approx 15$', fontsize=12)
-
-    # Figure 5: Total stress decomposition (1:1 aspect ratio)
-    fig5 = plt.figure(figsize=(6, 6))
-    ax_total = fig5.add_subplot(111)
-
-    plot_total_stress_decomposition(z_c, uw_mean, dUdz_mean, u_tau, nu, ax_total,
-                                    delta=delta, open_channel=open_channel)
-    fig5.suptitle('Total Stress Decomposition', fontsize=12)
-    if canopy_h is not None:
-        ax_total.axvline(canopy_h * u_tau / nu, color='gray', linestyle='--', linewidth=1, alpha=0.8)
-
-    # Figure 6: skewness profiles (new stats; skip for older files)
-    fig6 = None
-    if 'uuu_mean' in data.files and not args.checkpoint:
-        uuu = data['uuu_mean']
-        www = data['www_mean']
-        if _half_mask is not None:
-            uuu = uuu[_half_mask]; www = www[_half_mask]
-        with np.errstate(divide='ignore', invalid='ignore'):
-            S_u = uuu / np.maximum(uu_mean, 1e-300) ** 1.5
-            S_w = www / np.maximum(ww_mean, 1e-300) ** 1.5
-        fig6 = plt.figure(figsize=(6, 6))
-        ax6 = fig6.add_subplot(111)
-        ax6.plot(S_u, z_c, 'k-', lw=2.2, label=r'$S_u$')
-        ax6.plot(S_w, z_c, 'C3-', lw=2.2, label=r'$S_w$')
-        ax6.axvline(0, color='gray', lw=0.8)
-        if canopy_h is not None:
-            ax6.axhline(canopy_h, color='gray', linestyle='--', lw=1, alpha=0.8)
-        ax6.set_xlabel(r'skewness')
-        ax6.set_ylabel(r'$z$')
-        ax6.legend()
-        ax6.grid(alpha=0.3)
-        fig6.suptitle('Velocity Skewness', fontsize=12)
-
-    # Figure 7: canopy drag force density profile
-    fig7 = None
-    if ('fx_profile_mean' in data.files and not args.checkpoint
-            and np.abs(data['fx_profile_mean']).max() > 0 and 'dz_f' in data.files):
-        fx_prof = data['fx_profile_mean']
-        A_xy = float(data['Lx']) * float(data['Ly'])
-        f_density = -fx_prof / (A_xy * data['dz_f'])   # drag force density (+ = opposing flow)
-        fig7 = plt.figure(figsize=(6, 6))
-        ax7 = fig7.add_subplot(111)
-        ax7.plot(f_density, z_c, 'k-', lw=2.2)
-        if canopy_h is not None:
-            ax7.axhline(canopy_h, color='gray', linestyle='--', lw=1, alpha=0.8)
-            ax7.set_ylim(0, 1.6 * canopy_h)
-        ax7.set_xlabel(r'$-\langle f_x \rangle$ (drag density)')
-        ax7.set_ylabel(r'$z$')
-        ax7.grid(alpha=0.3)
-        fig7.suptitle('Canopy Drag Profile', fontsize=12)
-
-    # Save figures
-    formats = ['pdf', 'png'] if args.format == 'both' else [args.format]
-
-    print(f"\nSaving plots to: {output_prefix}_*.{formats[0]}")
-
-    for fmt in formats:
-        dpi = args.dpi if fmt == 'png' else None
-
-        to_save = [(fig1, 'velocity'), (fig2, 'normal_stresses'),
-                   (fig3, 'shear_vorticity'), (fig5, 'total_stress')]
-        if fig4 is not None:
-            to_save.append((fig4, 'spectra_2d'))
-        to_save.extend(spectra_figs)
-        if fig6 is not None:
-            to_save.append((fig6, 'skewness'))
-        if fig7 is not None:
-            to_save.append((fig7, 'canopy_drag_profile'))
-
-        for fig, tag in to_save:
-            path = f"{output_prefix}_{tag}.{fmt}"
-            fig.savefig(path, dpi=dpi, bbox_inches='tight')
+    figures = [*make_profile_figures(s, ref), *make_spectra_figures(s)]
+    if not args.checkpoint:
+        figures += make_extra_figures(s)
+    prefix = args.output or os.path.splitext(args.stats_file)[0] + '_plots'
+    print()
+    for fmt in ('pdf', 'png') if args.format == 'both' else (args.format,):
+        for fig, tag in figures:
+            path = f"{prefix}_{tag}.{fmt}"
+            fig.savefig(path, dpi=args.dpi if fmt == 'png' else None, bbox_inches='tight')
             print(f"  Saved: {path}")
-
-    print("\nPlotting completed successfully!")
-
     return 0
 
 

@@ -9,7 +9,6 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-import torch
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')  # files only, never a display
@@ -77,7 +76,7 @@ if len(valid_disc) > 0:
     print(f"dz after:  {dz_after_list[np.where(gamma_values == gamma_optimal)[0][0]]:.6e}")
 
     # Show top 5 candidates
-    print(f"\nTop 5 candidates:")
+    print("\nTop 5 candidates:")
     sorted_indices = np.argsort(valid_disc)[:5]
     for rank, idx in enumerate(sorted_indices, 1):
         g = valid_gammas[idx]
@@ -115,10 +114,10 @@ if len(valid_disc) > 0:
 
     plt.tight_layout()
     plt.savefig('optimal_gamma_search.png', dpi=150, bbox_inches='tight')
-    print(f"\n✓ Plot saved: optimal_gamma_search.png")
+    print("\n✓ Plot saved: optimal_gamma_search.png")
 
     # Test optimal gamma
-    print(f"\nTesting optimal gamma...")
+    print("\nTesting optimal gamma...")
     z_f, z_c, dz_f, dz_c = generate_hybrid_grid(
         nz_uniform, nz_stretched, z_transition, Lz, gamma_optimal, device='cpu'
     )
@@ -126,7 +125,7 @@ if len(valid_disc) > 0:
     print("\n" + "=" * 80)
     print("RECOMMENDATION")
     print("=" * 80)
-    print(f"\nUpdate the canopy config:")
+    print("\nUpdate the canopy config:")
     print(f"  gamma_stretched: {gamma_optimal:.4f}  # Optimized for C1 continuity")
 
 else:

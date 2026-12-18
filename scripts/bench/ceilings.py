@@ -16,7 +16,6 @@ Each test records its unix start and end so the report can quote the SM clock
 and the power it ran at (telemetry.py must be sampling). Writes ceilings.json.
 """
 import json
-import math
 import os
 import statistics
 import sys

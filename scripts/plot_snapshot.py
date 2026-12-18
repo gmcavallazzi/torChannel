@@ -49,8 +49,9 @@ def main():
         nx, ny, nz = f.shape[0] - 2, f.shape[1] - 2, f.shape[2] - 1
 
     fi = f[1:nx + 1, 1:ny + 1, 1:nz + 1]
-    x = np.arange(nx) * Lx / nx
-    y = (np.arange(ny) + 0.5) * Ly / ny
+    # u is on x-faces and v on y-faces, the rest at cell centres
+    x = (np.arange(nx) + (1.0 if args.field == 'u' else 0.5)) * Lx / nx
+    y = (np.arange(ny) + (1.0 if args.field == 'v' else 0.5)) * Ly / ny
     zc = z_c[1:nz + 1] if args.field != 'w' else d['z_f'][1:nz + 1]
 
     z1, z2 = args.z_cuts if args.z_cuts else (0.5 * args.h, args.h + 0.05)

@@ -34,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Post-processing and figures. scipy is required by post_process.py and
+# Post-processing and figures. scipy is required by
 # scripts/compute_gamma_from_grid.py; scikit-image by scripts/visualize_structures.py. Both were
 # undeclared before this file existed.
 plot = [

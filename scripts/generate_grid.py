@@ -70,24 +70,24 @@ def main():
         print(f"GPU: {torch.cuda.get_device_name(0)}")
         print(f"GPU Memory: {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB")
 
-    print(f"\nGrid dimensions:")
+    print("\nGrid dimensions:")
     print(f"  nx = {nx}")
     print(f"  ny = {ny}")
     print(f"  nz = {nz}")
     print(f"  Total points: {nx * ny * nz:,}")
 
-    print(f"\nDomain size:")
+    print("\nDomain size:")
     print(f"  Lx = {Lx}")
     print(f"  Ly = {Ly}")
     print(f"  Lz = {Lz}")
 
-    print(f"\nFlow parameters:")
+    print("\nFlow parameters:")
     print(f"  Re = {Re}")
     print(f"  nu = {nu:.6e}")
     if args.Re is not None:
         print(f"  (config file Re = {Re_config}, overridden by command line)")
 
-    print(f"\nGrid spacing:")
+    print("\nGrid spacing:")
     dx = Lx / nx
     dy = Ly / ny
     print(f"  dx = {dx:.6f}")
@@ -95,7 +95,7 @@ def main():
     print(f"  dz (variable, stretching factor gamma = {gamma})")
 
     # Generate stretched grid in z-direction
-    print(f"\nGenerating stretched grid in z-direction...")
+    print("\nGenerating stretched grid in z-direction...")
     z_f, z_c, dz_f, dz_c = generate_grid(gamma, nz, Lz, device=device)
 
     print(f"  z_f range: [{z_f.min().item():.6f}, {z_f.max().item():.6f}]")
@@ -105,7 +105,7 @@ def main():
     print(f"  Min/Max dz ratio: {dz_f.max().item() / dz_f.min().item():.2f}")
 
     # Compute memory estimates
-    print(f"\nMemory estimates:")
+    print("\nMemory estimates:")
 
     # Staggered grid sizes
     u_size = (nx + 1) * ny * nz
@@ -129,10 +129,10 @@ def main():
     # Save grid files
     print(f"\nSaving grid files to: {results_folder}/")
     save_grid_csv(z_f, z_c, dz_f, dz_c, nz, results_folder)
-    print(f"  - grid.csv (saved)")
+    print("  - grid.csv (saved)")
 
     plot_grid(z_f, z_c, results_folder)
-    print(f"  - grid_visualization.png (saved)")
+    print("  - grid_visualization.png (saved)")
 
     print("\n" + "="*80)
     print("Grid generation complete!")

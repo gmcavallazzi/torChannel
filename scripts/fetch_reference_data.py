@@ -244,8 +244,8 @@ def convert_vreman(name, outdir):
     path = os.path.join(outdir, f"{name}.csv")
     with open(path, "w") as fh:
         fh.write(f"# {cite}\n")
-        fh.write(f"# Vreman & Kuerten, 'Comparison of DNS databases of turbulent\n")
-        fh.write(f"#   channel flow at Re_tau=180', Phys. Fluids 26, 015102 (2014)\n")
+        fh.write("# Vreman & Kuerten, 'Comparison of DNS databases of turbulent\n")
+        fh.write("#   channel flow at Re_tau=180', Phys. Fluids 26, 015102 (2014)\n")
         fh.write(f"# Downloaded from {BASE_VRE}/{tag}_basic_[uvw].txt\n")
         fh.write(f"# Domain 4pi x 2 x 4pi/3, computed u_tau = {ut}\n")
         fh.write("# Actual Re_tau = 180.0\n")

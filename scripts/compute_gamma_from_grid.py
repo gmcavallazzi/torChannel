@@ -45,7 +45,7 @@ def compute_gamma_from_grid(csv_file='results/grid.csv'):
     # Lz is the last face position (z_f has nz+1 points: 0 to nz)
     Lz = z_f[-1] if len(z_f) > 0 else np.nan
 
-    print(f"Grid info:")
+    print("Grid info:")
     print(f"  nz = {nz}")
     print(f"  Lz = {Lz:.6f}")
     print(f"  dz_min = {dz_f.min():.6e}")
@@ -109,7 +109,7 @@ def compute_gamma_from_grid(csv_file='results/grid.csv'):
     gamma_best = np.mean(gamma_estimates)
     gamma_std = np.std(gamma_estimates)
 
-    print(f"\nEXACT INVERSE CALCULATION:")
+    print("\nEXACT INVERSE CALCULATION:")
     print(f"  Using {len(gamma_estimates)} grid points near wall")
     print(f"  Gamma estimates range: [{gamma_estimates.min():.6f}, {gamma_estimates.max():.6f}]")
     print(f"  Mean: {gamma_best:.6f}")
@@ -126,9 +126,9 @@ def compute_gamma_from_grid(csv_file='results/grid.csv'):
 
     # Compare to original
     max_error = np.max(np.abs(z_f - z_f_reconstructed))
-    print(f"\nVerification:")
+    print("\nVerification:")
     print(f"  Max reconstruction error: {max_error:.6e}")
-    print(f"  (This should be very small if gamma is correct)")
+    print("  (This should be very small if gamma is correct)")
 
     return gamma_best
 

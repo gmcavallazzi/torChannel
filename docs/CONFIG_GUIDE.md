@@ -309,7 +309,7 @@ time:
   dt_min: 0.002           # Minimum allowed timestep
 
   # Time integration scheme
-  scheme: "IMEX"  # Options: "IMEX", "AB2", "FE"
+  scheme: "IMEX"  # Options: "IMEX", "FE"
 ```
 
 ### Basic Parameters
@@ -363,19 +363,6 @@ scheme: "IMEX"
   - Recommended for all production runs
 - **Stability**: $\text{CFL} < 0.5$ typically safe
 
-#### Adams-Bashforth 2 (AB2)
-```yaml
-scheme: "AB2"
-```
-- Fully explicit 2nd-order scheme
-- All terms (advection + diffusion) treated explicitly
-- **Advantages**: Simple, fast per step
-- **Disadvantages**:
-  - Stricter timestep restriction (especially z-diffusion)
-  - Requires smaller dt for stretched grids
-- **Stability**: $\text{CFL} < 0.2$ recommended for safety
-- **Use case**: Testing, comparison with IMEX
-
 #### Forward Euler (FE)
 ```yaml
 scheme: "FE"
@@ -400,7 +387,6 @@ scheme: "FE"
 
 - **For maximum stability**: Lower CFL_target to 0.2
 
-- **For testing**: Can use `scheme: "AB2"` with smaller dt
 
 ---
 
