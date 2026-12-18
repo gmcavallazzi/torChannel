@@ -317,10 +317,8 @@ class RigidCanopyIBM:
         dense solve is what destabilized the removed implementation.
 
         Cross-talk between overlapping markers makes the largest eigenvalue of
-        A exceed 1; single-shot forcing with gain alpha is stable iff
-        alpha * lambda_max < 2. We estimate lambda_max matrix-free by power
-        iteration and expose recommended_alpha = min(1, 1.8/lambda_max) for the
-        solver's 'auto' gain setting.
+        A exceed 1. We estimate lambda_max matrix-free by power iteration; the
+        solver's 'auto' gain is stable_gain().
         """
         self.lambda_max = 0.0
         for comp in ('u', 'v', 'w'):
@@ -344,9 +342,24 @@ class RigidCanopyIBM:
             self.lambda_max = max(self.lambda_max, lam)
             print(f"  coupling lambda_max ({comp}) ~ {lam:.3f}", flush=True)
 
-        self.recommended_alpha = min(1.0, 1.8 / self.lambda_max)
-        print(f"  recommended forcing gain alpha = {self.recommended_alpha:.3f} "
-              f"(stability bound 2/lambda_max = {2.0/self.lambda_max:.3f})", flush=True)
+    def max_gain(self, incremental_pressure):
+        """Largest stable forcing gain alpha.
+
+        The forcing multiplies the velocity by F = 1 - alpha S I, with eigenvalues in
+        [1 - alpha lambda_max, 1]. On its own it is stable while |F| <= 1, i.e. up to
+        alpha = 2/lambda_max. With the incremental pressure, grad(p^n) goes through F
+        as well, and
+
+            p^{n+1} = (1 - L^-1 D F G) p^n + ...
+
+        grows as soon as F has a negative eigenvalue, whatever the time step. The
+        markers must then not overshoot: alpha = 1/lambda_max.
+        """
+        return (1.0 if incremental_pressure else 2.0) / self.lambda_max
+
+    def stable_gain(self, incremental_pressure):
+        """The 'auto' gain: 10% below the limit, and never above 1."""
+        return min(1.0, 0.9 * self.max_gain(incremental_pressure))
 
     # ------------------------------------------------------------------ runtime
 
@@ -356,8 +369,9 @@ class RigidCanopyIBM:
 
     def _spread_increment(self, field, dU, comp):
         """Add the spread of marker velocity increments dU (N_L,) to the field, in place."""
+        # weights and increments are float64, the field has the compute dtype
         field.reshape(-1).index_add_(0, self.idx[comp].reshape(-1),
-                                     (dU.unsqueeze(1) * self.w_spr[comp]).reshape(-1))
+                                     (dU.unsqueeze(1) * self.w_spr[comp]).reshape(-1).to(field.dtype))
 
     def apply_forcing(self, u, v, w, dt_t, gain_t):
         """Direct forcing towards zero velocity at the markers (rigid canopy).

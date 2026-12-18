@@ -83,8 +83,8 @@ def run(argv=None):
 
     from torchannel.solver import ChannelFlow
 
-    ChannelFlow(config_file=_prepare(args)).run_simulation()
-    return 0
+    # Non-zero after a blow-up, so that a job script can stop there.
+    return 0 if ChannelFlow(config_file=_prepare(args)).run_simulation() else 1
 
 
 def stats(argv=None):

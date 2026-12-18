@@ -43,7 +43,7 @@ w = torch.zeros(nx + 2, ny + 2, nz + 1)
 
 dt = 1.5e-3
 dt_t = torch.tensor(dt)
-gain_t = torch.tensor(ibm.recommended_alpha)
+gain_t = torch.tensor(ibm.stable_gain(False))
 
 slip0 = ibm.slip_rms(u, v, w).item()
 u_before = u.clone()

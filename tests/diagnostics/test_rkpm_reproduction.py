@@ -132,12 +132,12 @@ for comp in ('u', 'v', 'w'):
     err = (diag - 1.0).abs().max().item()
     check(f"self-response = 1 ({comp})", err < 1e-12, f"(max err {err:.2e})")
 
-check("stable recommended alpha", 0.1 < ibm_norm.recommended_alpha <= 1.0,
-      f"(alpha={ibm_norm.recommended_alpha:.3f}, lambda_max={ibm_norm.lambda_max:.3f})")
+check("stable recommended alpha", 0.1 < ibm_norm.stable_gain(False) <= 1.0,
+      f"(alpha={ibm_norm.stable_gain(False):.3f}, lambda_max={ibm_norm.lambda_max:.3f})")
 
 # Direct-forcing fixed point: iterating dU = -alpha*interp must contract the
 # marker slip monotonically and strongly (this is the runtime stability property)
-alpha = torch.tensor(ibm_norm.recommended_alpha, dtype=torch.float64)
+alpha = torch.tensor(ibm_norm.stable_gain(False), dtype=torch.float64)
 fields = {}
 for comp in ('u', 'v', 'w'):
     _, _, _, _, _, shape = ibm_norm._component_layout(comp)

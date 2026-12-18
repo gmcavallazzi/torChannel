@@ -25,8 +25,10 @@ Direct-forcing immersed boundary with RKPM transfer (Pinelli et al., JCP 2010):
   the wall. Spreading = transpose × volume ratio (conservative, no global
   solve), rescaled by the Pinelli ε self-response normalization.
 - Forcing gain: `alpha: auto` estimates the largest eigenvalue of the
-  marker-coupling operator (power iteration at init) and picks a
-  stability-safe gain; `forcing.n_iter` multidirect iterations tighten the
+  marker-coupling operator (power iteration at init) and stays 10% below the
+  stability limit: `1/lambda_max` with the incremental pressure (default),
+  `2/lambda_max` without. Above it the run blows up at any time step, as every
+  canopy run did between commits `661e268` and this fix; `forcing.n_iter` multidirect iterations tighten the
   no-slip at the markers.
 - The force is applied to u,v,w directly after the implicit z-diffusion and
   before the projection — it never enters the AB2 history, and it is fully

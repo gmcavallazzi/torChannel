@@ -353,7 +353,8 @@ class ChannelFlow:
                                     self.dx, self.dy, self.dz_c_c, self.dz_f_c, self.nu,
                                     self.top_wall_bc_type, self.obstacles)
         if on['canopy']:
-            self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
+            self._build_canopy(config['canopy'], config['domain'].get('z_transition', None),
+                               config.get('solver', {}).get('incremental_pressure', True))
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -365,7 +366,7 @@ class ChannelFlow:
         else:
             self.delta = self.Lz / 2.0
 
-    def _build_canopy(self, cfg, z_transition):
+    def _build_canopy(self, cfg, z_transition, incremental_pressure):
         """Rigid canopy, RKPM direct-forcing IBM."""
         from torchannel.canopy import RigidCanopyIBM
         print("\nInitializing rigid canopy IBM (RKPM)...", flush=True)
@@ -379,10 +380,15 @@ class ChannelFlow:
                                      self.device)
         forcing = cfg.get('forcing', {})
         alpha = forcing.get('alpha', 'auto')
-        self.canopy_alpha = self.canopy.recommended_alpha if alpha == 'auto' else float(alpha)
+        limit = self.canopy.max_gain(incremental_pressure)
+        self.canopy_alpha = (self.canopy.stable_gain(incremental_pressure) if alpha == 'auto'
+                             else float(alpha))
+        if self.canopy_alpha > limit:
+            print(f"WARNING: canopy.forcing.alpha = {self.canopy_alpha:.3f} is above the "
+                  f"stability limit {limit:.3f}: the run will blow up", flush=True)
         self.canopy_ramp = int(forcing.get('ramp_steps', 200))
         print(f"  forcing gain alpha = {self.canopy_alpha:.3f}"
-              f"{' (auto)' if alpha == 'auto' else ''}, "
+              f"{' (auto)' if alpha == 'auto' else ''}, limit {limit:.3f}, "
               f"ramp_steps = {self.canopy_ramp}, n_iter = {self.canopy.n_iter}", flush=True)
         self.canopy.save_geometry(self.results_folder)
         self.canopy_drag = torch.zeros(3, dtype=torch.float64, device=self.device)
@@ -518,32 +524,29 @@ class ChannelFlow:
         # condition itself, only how it is stored and advanced.
         self.u, self.v, self.w, self.p = (
             f.to(self.dtype) for f in (self.u, self.v, self.w, self.p))
-        p_saved = self.p.clone() if (restart and self.obstacles is not None) else None
+        p_saved = self.p
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
                          self.Lx, self.Ly, 0, 0.0, self._u_tau(), 0.0,
                          self.results_folder, 'fields_init.npz')
 
         # u <- u - grad(phi) with lap(phi) = div(u): a projection with dt = 1
-        self.p = self._solve_pressure(self._divergence())
-        self._subtract_gradient(self.p, 1.0)
+        self._subtract_gradient(self._solve_pressure(self._divergence()), 1.0)
         apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
 
-        if p_saved is not None:
-            # Already consistent: carry on from the saved pressure and force, so
-            # that a run split over several jobs is the same run.
-            self.p = p_saved
+        # phi is not a pressure, and it lives in the solver's workspace: neither kind
+        # of start may keep it as self.p.
+        self.p = p_saved if restart else torch.zeros_like(p_saved)
+        if restart:
             with np.load(config['initialization']['field_file']) as d:
                 self.forcing = float(d['forcing'])
         elif self.obstacles is not None:
             # A channel profile is far from a flow around buildings: alternate
-            # the two constraints until both roughly hold. The potential used
-            # here is not a pressure, so it must not seed the incremental scheme.
+            # the two constraints until both roughly hold.
             for _ in range(10):
                 self.obstacles.enforce(self.u, self.v, self.w)
                 apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
                 self._subtract_gradient(self._solve_pressure(self._divergence()), 1.0)
                 apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
-            self.p = torch.zeros_like(self.p)
         print(f"Initial divergence after projection: max(|div|) = "
               f"{self._divergence().abs().max():.6e}", flush=True)
 
