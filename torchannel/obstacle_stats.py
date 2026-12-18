@@ -126,11 +126,12 @@ class ObstacleStats:
         np.savez_compressed(path, **r)
         T = r['drag_total']
         closed = r['drag_form'] + r['drag_friction'] + r['drag_ground']
+        # a flow at rest has no drag: no shares to print
+        pct = (lambda x: f"{100 * x / T:.1f}%") if T != 0 else (lambda x: 'n/a')
         print(f"Obstacle statistics ({self.n_samples} samples) saved to {path}\n"
               f"  u_tau = {r['u_tau']:.5f}; share of the total drag: form "
-              f"{100 * r['drag_form'] / T:.1f}%, obstacle friction "
-              f"{100 * r['drag_friction'] / T:.1f}%, ground {100 * r['drag_ground'] / T:.1f}% "
-              f"(sum {100 * closed / T:.1f}%)", flush=True)
+              f"{pct(r['drag_form'])}, obstacle friction {pct(r['drag_friction'])}, "
+              f"ground {pct(r['drag_ground'])} (sum {pct(closed)})", flush=True)
 
     # -- restart ------------------------------------------------------------
 

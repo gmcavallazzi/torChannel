@@ -20,5 +20,5 @@ export TORCHANNEL_POISSON_CUDAGRAPH=1
 # RUN_ARGS is passed to every case, e.g. RUN_ARGS="--no-stats --t-max 60" sbatch ...
 for cfg in "$@"; do
     echo "=== $cfg"
-    "${PYTHON:-python}" main.py "$cfg" $RUN_ARGS
+    "${PYTHON:-/home/giorgio/.conda/envs/cans_drl/bin/python}" main.py "$cfg" $RUN_ARGS
 done

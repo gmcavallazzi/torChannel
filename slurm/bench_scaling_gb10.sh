@@ -20,7 +20,7 @@ module load texlive 2>/dev/null || echo "WARNING: no texlive module: figures wit
 set -u
 CODE=${BENCH_CODE:-$SLURM_SUBMIT_DIR}
 OUT=${BENCH_OUT:-$CODE/results_bench/$(date +%Y%m%d_%H%M)}
-PY=${PYTHON:-python}
+PY=${PYTHON:-/home/giorgio/.conda/envs/cans_drl/bin/python}
 export PYTORCH_JIT=0                       # no NVRTC fuser on the GB10
 export CC=gcc CXX=g++                      # Inductor and Triton cannot use nvc
 export TORCHINDUCTOR_CACHE_DIR=$OUT/cache/inductor TRITON_CACHE_DIR=$OUT/cache/triton
