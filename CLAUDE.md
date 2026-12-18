@@ -21,7 +21,7 @@ PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
 # (untracked: PYTHON and data paths of this machine; see slurm/local.env.example)
 sbatch slurm/canopy_monti_gb10.sh        # writes slurm-canopy-<jobid>.out
 
-# Assertion-based tests (pytest). tests/diagnostics/ holds ~60 standalone
+# Assertion-based tests (pytest). tests/diagnostics/ holds ~55 standalone
 # print-based scripts that are NOT collected -- see pyproject norecursedirs.
 PYTORCH_JIT=0 pytest -m "not gpu"        # CPU subset, what CI runs
 PYTORCH_JIT=0 pytest                     # + the GPU agreement test

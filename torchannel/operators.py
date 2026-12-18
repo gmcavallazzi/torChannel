@@ -263,23 +263,6 @@ def advection_w(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     return adv_w
 
 
-def advection_all_components(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
-                              nx: int, ny: int, nz: int,
-                              dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor) -> tuple:
-    """
-    Compute advection terms for all velocity components in a single call.
-    Reduces function call overhead compared to calling advection_u/v/w separately.
-
-    Returns:
-        tuple: (adv_u, adv_v, adv_w) - advection terms for each velocity component
-    """
-    adv_u = advection_u(u, v, w, nx, ny, nz, dx, dy, dz_f)
-    adv_v = advection_v(u, v, w, nx, ny, nz, dx, dy, dz_f)
-    adv_w = advection_w(u, v, w, nx, ny, nz, dx, dy, dz_c)
-    return adv_u, adv_v, adv_w
-
-
-
 # ==============================================================================
 # IMEX SCHEME OPERATORS
 # ==============================================================================

@@ -295,16 +295,6 @@ def plot_profile(data, coord, data_label, coord_label, title, filename, results_
                     [(data.cpu().numpy(), coord.cpu().numpy(), '-', None)],
                     data_label, coord_label, title)
 
-def print_poisson_matrix(A, nx, ny, nz, results_folder):
-    import numpy as np
-    N = nx * ny * nz
-    print(f"\nPoisson matrix shape: ({N}, {N})", flush=True)
-    print(f"Matrix for grid: nx={nx}, ny={ny}, nz={nz}", flush=True)
-
-    csv_path = os.path.join(results_folder, 'poisson_matrix.csv')
-    A_dense = A.to_dense().cpu().numpy()
-    np.savetxt(csv_path, A_dense, delimiter=',')
-
 def compute_u_tau(u, z_c, nu, top_wall_bc_type='dirichlet'):
     """
     Compute friction velocity u_tau from wall shear stress.
@@ -401,45 +391,6 @@ def compute_divergence(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     div = du_dx + dv_dy + dw_dz
     return div
 
-def print_divergence_field(div, nx, ny, nz):
-    print("\nDivergence field:", flush=True)
-    for k in range(nz):
-        print(f"  z-layer k={k}:", flush=True)
-        for j in range(ny):
-            row = "    "
-            for i in range(nx):
-                row += f"{div[i,j,k]:+.6e} "
-            print(row, flush=True)
-
-def print_velocity_summary(u, v, w, nx, ny, nz):
-    print("\nVelocity field summary:", flush=True)
-    print(f"  u: min={torch.min(u):.6e}, max={torch.max(u):.6e}, mean={torch.mean(u):.6e}", flush=True)
-    print(f"  v: min={torch.min(v):.6e}, max={torch.max(v):.6e}, mean={torch.mean(v):.6e}", flush=True)
-    print(f"  w: min={torch.min(w):.6e}, max={torch.max(w):.6e}, mean={torch.mean(w):.6e}", flush=True)
-    print(f"  Interior u[1:{nx},1:{ny+1},1:{nz+1}]: min={torch.min(u[1:nx+1,1:ny+1,1:nz+1]):.6e}, max={torch.max(u[1:nx+1,1:ny+1,1:nz+1]):.6e}", flush=True)
-    print(f"  Interior v[1:{nx+1},1:{ny},1:{nz+1}]: min={torch.min(v[1:nx+1,1:ny+1,1:nz+1]):.6e}, max={torch.max(v[1:nx+1,1:ny+1,1:nz+1]):.6e}", flush=True)
-    print(f"  Interior w[1:{nx+1},1:{ny+1},1:{nz}]: min={torch.min(w[1:nx+1,1:ny+1,1:nz]):.6e}, max={torch.max(w[1:nx+1,1:ny+1,1:nz]):.6e}", flush=True)
-
-def test_poisson_matrix_indexing(nx, ny, nz):
-    print("\nTesting Poisson matrix indexing:", flush=True)
-    print(f"Grid: nx={nx}, ny={ny}, nz={nz}", flush=True)
-    print(f"Total interior points: {nx*ny*nz}", flush=True)
-    print("\nIndex mapping (i,j,k) -> flat_index:", flush=True)
-    for i in range(min(2, nx)):
-        for j in range(min(2, ny)):
-            for k in range(min(2, nz)):
-                idx = i + j*nx + k*nx*ny
-                print(f"  ({i},{j},{k}) -> {idx}", flush=True)
-
-    print("\nPyTorch reshape ordering test:", flush=True)
-    test_tensor = torch.arange(nx*ny*nz).reshape(nx, ny, nz)
-    print(f"  Tensor shape: {test_tensor.shape}", flush=True)
-    print(f"  test_tensor[0,0,0] = {test_tensor[0,0,0]}", flush=True)
-    print(f"  test_tensor[1,0,0] = {test_tensor[1,0,0] if nx > 1 else 'N/A'}", flush=True)
-    print(f"  test_tensor[0,1,0] = {test_tensor[0,1,0] if ny > 1 else 'N/A'}", flush=True)
-    print(f"  test_tensor[0,0,1] = {test_tensor[0,0,1] if nz > 1 else 'N/A'}", flush=True)
-    print(f"  Flattened (first 8): {test_tensor.reshape(-1)[:8]}", flush=True)
-    
 def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     """
     Save xy, xz, and yz slices of the velocity field with physical coordinates.
