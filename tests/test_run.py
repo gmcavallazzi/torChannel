@@ -80,11 +80,20 @@ def test_canopy_runs_in_every_precision(tmp_path, precision):
     assert float(flow.canopy_drag[0]) < 0       # the canopy slows the flow down
 
 
+@pytest.mark.parametrize('n_iter', [1, 2, 3])
 @pytest.mark.parametrize('incremental', [True, False])
-def test_canopy_auto_gain_is_stable(tmp_path, incremental):
-    """With the incremental pressure a marker overshoot grows at every step: a gain of
-    1.8/lambda_max, fine without it, blew up within 100 steps at any time step."""
-    flow = ChannelFlow(_canopy_config(tmp_path, solver={'incremental_pressure': incremental}))
+def test_canopy_auto_gain_is_stable(tmp_path, incremental, n_iter):
+    """With the incremental pressure and an odd number of passes a marker overshoot
+    grows at every step: 1.8/lambda_max, fine otherwise, blew up within 100 steps."""
+    path = _canopy_config(tmp_path, solver={'incremental_pressure': incremental})
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    cfg['canopy']['forcing']['n_iter'] = n_iter
+    with open(path, 'w') as f:
+        yaml.safe_dump(cfg, f)
+    flow = ChannelFlow(path)
+    halved = incremental and n_iter % 2 == 1
+    assert flow.canopy_alpha == pytest.approx((0.9 if halved else 1.8) / flow.canopy.lambda_max)
     for _ in range(150):
         flow.step_imex(2e-3)
         flow.current_step += 1

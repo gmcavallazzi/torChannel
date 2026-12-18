@@ -345,17 +345,22 @@ class RigidCanopyIBM:
     def max_gain(self, incremental_pressure):
         """Largest stable forcing gain alpha.
 
-        The forcing multiplies the velocity by F = 1 - alpha S I, with eigenvalues in
-        [1 - alpha lambda_max, 1]. On its own it is stable while |F| <= 1, i.e. up to
-        alpha = 2/lambda_max. With the incremental pressure, grad(p^n) goes through F
-        as well, and
+        The gain is not the size of the force, which follows from the velocity at the
+        markers. It is there because neighbouring markers overlap: each one correcting
+        its full slip would correct the same fluid lambda_max times.
+
+        One pass multiplies the velocity by 1 - alpha S I, with eigenvalues in
+        [1 - alpha lambda_max, 1], and n_iter passes by F = (1 - alpha S I)^n_iter. On
+        its own this is stable up to alpha = 2/lambda_max. With the incremental
+        pressure, grad(p^n) goes through F as well, and
 
             p^{n+1} = (1 - L^-1 D F G) p^n + ...
 
-        grows as soon as F has a negative eigenvalue, whatever the time step. The
-        markers must then not overshoot: alpha = 1/lambda_max.
+        grows if F has a negative eigenvalue, whatever the time step. An even n_iter
+        cannot have one; an odd n_iter needs alpha <= 1/lambda_max.
         """
-        return (1.0 if incremental_pressure else 2.0) / self.lambda_max
+        overshoot = incremental_pressure and self.n_iter % 2 == 1
+        return (1.0 if overshoot else 2.0) / self.lambda_max
 
     def stable_gain(self, incremental_pressure):
         """The 'auto' gain: 10% below the limit, and never above 1."""
