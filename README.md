@@ -196,7 +196,8 @@ point, so it gains 3 to 5×.
 ### GPU notes (GB10 / sm_121)
 
 The GB10 cannot NVRTC-compile the legacy TorchScript fuser, so runs there need
-`PYTORCH_JIT=0` (the `@torch.jit.script` decorators become passthroughs). Two
+`PYTORCH_JIT=0` (the `@torch.jit.script` decorators become passthroughs, as they also
+do from PyTorch 2.16, which removed TorchScript compilation). Two
 opt-in speed layers replace it:
 
 ```bash

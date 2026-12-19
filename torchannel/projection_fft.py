@@ -1,5 +1,7 @@
 import torch
 
+from torchannel import _jit
+
 
 def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='dirichlet',
                           method='thomas', dtype=torch.float64):
@@ -227,7 +229,7 @@ def _thomas_sweep(x, factors):
         x[k].sub_(upper[k] * x[k+1])
 
 
-@torch.jit.script
+@_jit.script
 def solve_tridiagonal(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
                      d: torch.Tensor) -> torch.Tensor:
     """

@@ -3,6 +3,8 @@ import os
 
 import torch
 
+from torchannel import _jit
+
 # matplotlib is imported lazily inside the plotting helpers below, NOT at module
 # scope. utils is on the core import path (solver -> utils), so a top-level
 # import here made matplotlib a hard requirement for running a simulation --
@@ -335,7 +337,7 @@ def compute_u_tau(u, z_c, nu, top_wall_bc_type='dirichlet'):
         return 0.5*(u_tau_bot + u_tau_top)
 
 
-@torch.jit.script
+@_jit.script
 def compute_bulk_velocity(u: torch.Tensor, cell_vol: torch.Tensor,
                          total_volume: float) -> torch.Tensor:
     """
@@ -375,7 +377,7 @@ def compute_bulk_velocity(u: torch.Tensor, cell_vol: torch.Tensor,
     return u_bulk
 
 
-@torch.jit.script
+@_jit.script
 def compute_divergence(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
                       nx: int, ny: int, nz: int,
                       dx: float, dy: float, dz_f: torch.Tensor) -> torch.Tensor:

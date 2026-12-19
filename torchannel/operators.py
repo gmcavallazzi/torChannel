@@ -1,5 +1,6 @@
 import torch
 
+from torchannel import _jit
 from torchannel.tridiag import tridiagonal_solve
 
 """
@@ -16,7 +17,7 @@ Velocities are staggered:
     - w lives at z-faces, interpolated in x and y when needed
 """
 
-@torch.jit.script
+@_jit.script
 def diffusion_u(u: torch.Tensor, nx: int, ny: int, nz: int,
                 dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor,
                 nu: float) -> torch.Tensor:
@@ -55,7 +56,7 @@ def diffusion_u(u: torch.Tensor, nx: int, ny: int, nz: int,
 
     return diff_u
 
-@torch.jit.script
+@_jit.script
 def diffusion_v(v: torch.Tensor, nx: int, ny: int, nz: int,
                 dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor,
                 nu: float) -> torch.Tensor:
@@ -94,7 +95,7 @@ def diffusion_v(v: torch.Tensor, nx: int, ny: int, nz: int,
 
     return diff_v
 
-@torch.jit.script
+@_jit.script
 def diffusion_w(w: torch.Tensor, nx: int, ny: int, nz: int, 
                 dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor, 
                 nu: float) -> torch.Tensor:
@@ -124,7 +125,7 @@ def diffusion_w(w: torch.Tensor, nx: int, ny: int, nz: int,
 
     return diff_w
 
-@torch.jit.script
+@_jit.script
 def advection_u(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
                 nx: int, ny: int, nz: int,
                 dx: float, dy: float, dz_f: torch.Tensor) -> torch.Tensor:
@@ -174,7 +175,7 @@ def advection_u(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
 
     return adv_u
 
-@torch.jit.script
+@_jit.script
 def advection_v(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, 
                 nx: int, ny: int, nz: int, 
                 dx: float, dy: float, dz_f: torch.Tensor) -> torch.Tensor:
@@ -221,7 +222,7 @@ def advection_v(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
 
     return adv_v
 
-@torch.jit.script
+@_jit.script
 def advection_w(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, 
                 nx: int, ny: int, nz: int, 
                 dx: float, dy: float, dz_c: torch.Tensor) -> torch.Tensor:
@@ -267,7 +268,7 @@ def advection_w(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
 # IMEX SCHEME OPERATORS
 # ==============================================================================
 
-@torch.jit.script
+@_jit.script
 def diffusion_xy_u(u: torch.Tensor, nx: int, ny: int, nz: int,
                    dx: float, dy: float, nu: float) -> torch.Tensor:
     """
@@ -293,7 +294,7 @@ def diffusion_xy_u(u: torch.Tensor, nx: int, ny: int, nz: int,
     return diff_u
 
 
-@torch.jit.script
+@_jit.script
 def diffusion_xy_v(v: torch.Tensor, nx: int, ny: int, nz: int,
                    dx: float, dy: float, nu: float) -> torch.Tensor:
     """
@@ -319,7 +320,7 @@ def diffusion_xy_v(v: torch.Tensor, nx: int, ny: int, nz: int,
     return diff_v
 
 
-@torch.jit.script
+@_jit.script
 def diffusion_xy_w(w: torch.Tensor, nx: int, ny: int, nz: int,
                    dx: float, dy: float, nu: float) -> torch.Tensor:
     """
@@ -344,7 +345,7 @@ def diffusion_xy_w(w: torch.Tensor, nx: int, ny: int, nz: int,
     return diff_w
 
 
-@torch.jit.ignore
+@_jit.ignore
 @torch.compiler.disable
 def solve_tridiagonal_batch(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
                              d: torch.Tensor) -> torch.Tensor:
@@ -357,7 +358,7 @@ def solve_tridiagonal_batch(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
     return tridiagonal_solve(a, b, c, d)
 
 
-@torch.jit.script
+@_jit.script
 def solve_implicit_diffusion_u(u: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
                                 dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
                                 theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
@@ -451,7 +452,7 @@ def solve_implicit_diffusion_u(u: torch.Tensor, dt: float, nx: int, ny: int, nz:
     return u_new
 
 
-@torch.jit.script
+@_jit.script
 def solve_implicit_diffusion_v(v: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
                                 dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
                                 theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
@@ -528,7 +529,7 @@ def solve_implicit_diffusion_v(v: torch.Tensor, dt: float, nx: int, ny: int, nz:
     return v_new
 
 
-@torch.jit.script
+@_jit.script
 def solve_implicit_diffusion_w(w: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
                                 dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
                                 theta: float = 0.5) -> torch.Tensor:
@@ -604,7 +605,7 @@ def solve_implicit_diffusion_w(w: torch.Tensor, dt: float, nx: int, ny: int, nz:
 # ENHANCED FUSED KERNELS (GPU Optimization - Phase 4)
 # ==============================================================================
 
-@torch.jit.script
+@_jit.script
 def compute_momentum_rhs_fused_v2(
     u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     nx: int, ny: int, nz: int,
@@ -825,7 +826,7 @@ def compute_momentum_rhs_fused_v2(
     return rhs_u, rhs_v, rhs_w
 
 
-@torch.jit.script
+@_jit.script
 def compute_momentum_rhs_fused_imex(
     u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     nx: int, ny: int, nz: int,
@@ -1025,7 +1026,7 @@ def compute_momentum_rhs_fused_imex(
 # CFL COMPUTATION (GPU Optimization)
 # ==============================================================================
 
-@torch.jit.script
+@_jit.script
 def compute_cfl_fused(
     u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     nx: int, ny: int, nz: int,

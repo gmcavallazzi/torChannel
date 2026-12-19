@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import yaml
 
-from torchannel import operators
+from torchannel import _jit, operators
 from torchannel.initflow import (
     initialize_flow,
     initialize_flow_from_file,
@@ -54,7 +54,7 @@ if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     project_velocity = torch.compile(project_velocity)
 
 
-@torch.jit.script
+@_jit.script
 def apply_bc_all(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, top_wall_bc_type: str = 'dirichlet') -> None:
     """
     Apply boundary conditions to all velocity components in a single fused kernel.

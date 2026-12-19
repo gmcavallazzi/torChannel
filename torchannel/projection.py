@@ -1,5 +1,7 @@
 import torch
 
+from torchannel import _jit
+
 
 def build_poisson_matrix(nx, ny, nz, dx, dy, dz_c, dz_f, pin_pressure=True, top_wall_bc_type='dirichlet'):
     """
@@ -141,7 +143,7 @@ def solve_poisson(A, div, nx, ny, nz, top_wall_bc_type='dirichlet'):
     return p
 
 
-@torch.jit.script
+@_jit.script
 def project_velocity(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
                      p: torch.Tensor, nx: int, ny: int, nz: int,
                      dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor,
