@@ -1,0 +1,79 @@
+# Monti et al. (2022), wall-normal canopy, with the dimensions of the paper.
+#
+# Their H is the whole depth, canopy included (Table 1: L_y/H = 1; l = 0.25 H), so
+# Lz = 1 and h = 0.25. The other configs here have Lz = 1.25: a deeper flow.
+#
+#   sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
+#   python scripts/check_stationarity.py results_canopy_paper --t-stats 25
+#   python scripts/compare_monti.py results_canopy_paper
+#
+# If the force still drifts after t = 25, go on and start the averages again:
+#   RUN_ARGS="--continue --reset-stats --t-max 75" sbatch slurm/canopy_monti_gb10.sh \
+#       examples/canopy_monti/config_paper.yaml
+# Without --reset-stats the same adds samples.
+
+grid:                       # dz+ = 0.34 at the bed and the tips, as in the paper (0.35)
+  nx: 576                   # dx+ = dy+ = 12.63
+  ny: 432
+  nz: 300
+  nz_canopy: 120
+  nz_outer: 180
+
+domain:
+  Lx: 6.283185307179586
+  Ly: 4.71238898038469
+  Lz: 1.0
+  stretching_type: double
+  z_transition: 0.25
+  gamma_canopy: 2.05
+  gamma_outer: auto
+
+flow:
+  Re: 6000.0                # U_b H / nu on the whole depth
+  Re_tau: 868.0             # u_tau (Lz - h) / nu, for printing only: 1157.5 on the whole depth
+  U_bulk: 1.0
+
+boundary_conditions:
+  top_wall: {type: neumann}
+
+initialization:             # the last field of July 2026, its lowest 1.0: same canopy
+  type: interpolate
+  field_file: results_canopy_july2026/fields.npz
+  source_half: lower
+
+time:
+  scheme: IMEX
+  dt: 0.0001
+  n_steps: 2000000000
+  t_max: 50.0
+  CFL_target: 0.5
+  dt_update_interval: 10
+  dt_max: 0.002
+  dt_min: 2.0e-05
+
+solver: {type: fft}
+
+canopy:
+  enabled: true
+  h: 0.25
+  n_fil_x: 48
+  n_fil_y: 36
+  placement: random_in_tile
+  seed: 20260702
+  diameter: 0.024           # 2.2 dx
+  markers_per_ring: 4
+  rkpm: {normalize: true}
+  forcing: {alpha: auto, ramp_steps: 0, n_iter: 2}
+
+statistics:
+  n_stats: 100
+  t_stats: 25.0             # about 6 turnovers (H - h) / u_tau
+  spectra_z: [0.125, 0.25, 0.75]
+
+output:
+  results_folder: results_canopy_paper
+  n_out: 50
+  n_save: 2000
+  n_snapshot: 20000         # keep fields_t<time>.npz, 2.4 GB each
+
+compute: {device: auto, precision: float64}

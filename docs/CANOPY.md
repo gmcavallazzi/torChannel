@@ -3,11 +3,11 @@
 Simulates turbulent open-channel flow over a submerged rigid filamentous
 canopy, following Monti, Nicholas, Omidyeganeh, Pinelli & Rosti (2022),
 *"On the solidity parameter in canopy flows"* (JFM / arXiv:2205.08050).
-Reference config: `examples/canopy_monti/config.yaml` (θ=0°, λ=0.35, Re_b=6000).
+Reference config: `examples/canopy_monti/config_paper.yaml` (θ=0°, λ=0.35, Re_b=6000).
 
-**Height convention**: H = 1 is the *outer* region height (canopy tip to free
-surface), h = 0.25 the canopy height → total channel height Lz = H + h = 1.25.
-All Reynolds numbers use H: Re_b = U_b·H/ν, Re_τ,in/out = u_τ,in/out·H/ν.
+**Heights**: in the paper H is the whole depth, canopy included, so `Lz = 1` and
+`h = 0.25`, with Re_b = U_b·H/ν. The Re_τ printed by the solver and by
+`plot_statistics.py` use the depth above the tips, `Lz − h`; `compare_monti.py` uses H.
 
 ## Method
 
@@ -50,8 +50,8 @@ clustering at **both** the canopy bed (z=0) and the filament tips
    fields use their lower half): `initialization.type: interpolate` +
    `field_file`. The field is trilinearly interpolated, rescaled to `U_bulk`,
    re-projected; time restarts at 0.
-2. Run with **constant flow rate** (the built-in PI controller; do not switch
-   to a fixed pressure gradient for canopy flows).
+2. Run with **constant flow rate** (the default; do not switch to a fixed
+   pressure gradient for canopy flows).
 3. **Wait for the canopy transient to die out before statistics**: watch
    `canopy_drag_x`, `forcing` and `u_tau_tip` in `timeseries.npz` for a
    plateau (several flow-through times), then set `statistics.t_stats` past it.
@@ -65,6 +65,24 @@ Runtime diagnostics: `canopy_Fx` (total streamwise force on the fluid) and
 `u_tau_tip` = sqrt(forcing·(Lz−h)) (equilibrium momentum-balance estimate)
 are printed every `n_out` steps and stored in `timeseries.npz`. Filament
 positions/markers are saved to `canopy_geometry.npz` in the results folder.
+
+## Comparison with Monti et al. (2022)
+
+In the paper H is the whole depth, canopy included: L_y/H = 1 and h/H = 0.25, and
+their mean velocity profile integrates to U_b over that depth. So the case to compare
+is `config_paper.yaml`, with `Lz = 1`. The other three configs have `Lz = 1.25`
+(H = 1 above the tips), which is a deeper flow with h/depth = 0.2, and are not
+comparable with the paper.
+
+```
+sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
+python scripts/check_stationarity.py results_canopy_paper --t-stats 25
+python scripts/compare_monti.py results_canopy_paper
+```
+
+`torchannel/data/reference/monti2022_canopy.csv` holds their θ = 0 profiles of U and of the three
+rms velocities, read from the vector figures. The driving force to match is
+f H / U_b² = 0.0387 (their fig. 9a).
 
 ## Tests
 

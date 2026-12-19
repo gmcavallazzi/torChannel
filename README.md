@@ -1,6 +1,6 @@
 # torChannel
 
-**GPU-accelerated DNS of turbulent channel flow, written in PyTorch.**
+**GPU-accelerated DNS and LES of turbulent channel flow, written in PyTorch.**
 
 torChannel solves the incompressible Navier–Stokes equations on a staggered grid
 with a second-order finite-volume discretisation, an IMEX time integrator, and an
@@ -9,7 +9,8 @@ Python — every field is a `torch.Tensor` and every operator is a tensor op, so
 solver can be read, modified, and driven from a Python loop rather than only run as
 a batch job.
 
-It also includes an RKPM immersed-boundary method for rigid filamentous canopies,
+Beyond the plane channel it has wall-resolved LES, grid-aligned obstacles such as
+urban cubes, and an RKPM immersed-boundary method for rigid filamentous canopies
 following Monti et al. (2022).
 
 **Because the solver is a PyTorch program, it can be driven as a control
@@ -68,11 +69,14 @@ python plot_statistics.py results_re180_open/turbulence_stats.npz \
 python plot_statistics.py results_re180_open/turbulence_stats_state.npz \
     --checkpoint --config examples/re180_open/config.yaml
 
-# Fields, timeseries, snapshots
+# Fields, timeseries, snapshots. --config gives nu and delta, hence Re_tau
 python post_process.py results_re180_open/fields.npz --config examples/re180_open/config.yaml
 python scripts/plot_timeseries.py slurm-re180-open-319.out
 python scripts/plot_snapshot.py results_re180_open/fields.npz
 ```
+
+Has the run settled, and when? `python scripts/check_stationarity.py <results folder>`
+finds the end of the transient and the number of independent samples after it.
 
 Figures use `text.usetex`; on a cluster you may need `module load texlive` first.
 
@@ -91,7 +95,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Turbulence | DNS by default; wall-resolved LES with WALE, Vreman or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
 | Time integration | `IMEX` (AB2 on advection + xy-diffusion, implicit z-diffusion) for production; `FE` for testing |
-| Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases |
+| Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
 | Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
 | Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |
 | Initialisation | `parabolic`, `uniform`, `vortices` (+ seeded random perturbations), restart from a checkpoint, or `interpolate` from a field on a *different* grid |
@@ -118,8 +122,11 @@ The bundled Re_τ = 180 open-channel case is the reference configuration.
 | dataset | flag | Re_τ |
 |---|---|---|
 | Moser, Kim & Mansour (1999) | `--reference mkm180` | 178.1 |
+| Moser, Kim & Mansour (1999) | `--reference mkm395` | 392 |
 | Moser, Kim & Mansour (1999) | `--reference mkm590` | 587.2 |
 | Lee & Moser (2015) | `--reference lm550` | 543.5 |
+| Vreman & Kuerten (2014), spectral | `--reference vreman180_s2` | 180 |
+| Vreman & Kuerten (2014), finite differences | `--reference vreman180_fd2` | 180 |
 
 These ship as small CSVs under `torchannel/data/reference/`, regenerable with
 `python scripts/fetch_reference_data.py`. That script exists rather than a raw
@@ -136,16 +143,44 @@ Two caveats that belong on any figure you produce:
 - The bundled example is seeded from a CaNS field in a different box, so
   comparison against that baseline is **statistical, not like-for-like**.
 
-Beyond that, `pytest -m "not gpu"` runs an assertion-based suite covering grid
-generation, the tridiagonal solver, divergence-free projection under both
-pressure BCs, and the reference-data axis convention. CI runs it on every push.
+**Not validated yet.** Two comparisons are still in progress, so treat these parts as
+tested but not validated: the canopy against Monti et al. (2022), with
+[`examples/canopy_monti/config_paper.yaml`](examples/canopy_monti/config_paper.yaml)
+and `scripts/compare_monti.py`, and the urban cubes at 64 cells per cube edge against
+Coceal et al., with [`examples/urban_cubes/`](examples/urban_cubes/).
+
+### Tests
+
+```bash
+PYTORCH_JIT=0 pytest -m "not gpu"     # what CI runs on every push, about a minute
+PYTORCH_JIT=0 pytest                  # adds the GPU tests
+```
+
+They cover the grids, the tridiagonal solvers, momentum conservation, divergence-free
+projection, LES, obstacles, restarts, the canopy in every precision, and the reference
+data. `tests/diagnostics/` holds older standalone scripts that pytest does not collect.
 
 ---
 
 ## Performance notes
 
-Measured on an NVIDIA GB10, `float64` throughout: **0.96 s/step at 576×432×260
-(64.7 M cells)** with the canopy IBM active — about 1.5×10⁻⁸ s per cell per step.
+Milliseconds per step on one NVIDIA GB10:
+
+| case | precision | 256³ | 384³ | 512³ |
+|---|---|---:|---:|---:|
+| Channel DNS | `float64` | 249 | 865 | 1961 |
+| | `mixed` | 119 | 408 | 948 |
+| | `float32` | 102 | 317 | 747 |
+| Channel LES | `float64` | 459 | 1538 | 3634 |
+| | `mixed` | 141 | 483 | 1126 |
+| | `float32` | 124 | 390 | 922 |
+| Urban LES | `float64` | 577 | 2105 | 5449 |
+| | `mixed` | 140 | 491 | 1139 |
+| | `float32` | 138 | 487 | 1140 |
+
+The canopy case, 576×432×300 in `float64` with 829 440 markers, takes 1.2 s per step.
+[`scripts/bench/`](scripts/bench/) reproduces the table, and
+[`docs/PROFILING_GB10.md`](docs/PROFILING_GB10.md) shows where the time goes.
 
 `compute.precision` selects the working precision. `float64` is the default and
 the reference path; `mixed` keeps the pressure solve in float64 (its z-operator
@@ -154,8 +189,9 @@ kernels in float32; `float32` runs everything reduced. Statistics accumulators,
 grid metrics and the bulk-velocity controller stay float64 in every mode.
 
 Reduced precision halves memory, so roughly 1.26× the linear resolution fits on
-the same card. Expect a ~2× speedup, not 64× — these kernels are
-memory-bandwidth bound, so halving the bytes is what you actually collect.
+the same card. For DNS expect about a 2× speedup: the kernels are limited by memory
+bandwidth, so halving the bytes is what you collect. LES does more arithmetic per
+point, so it gains 3 to 5×.
 
 ### GPU notes (GB10 / sm_121)
 
@@ -164,12 +200,14 @@ The GB10 cannot NVRTC-compile the legacy TorchScript fuser, so runs there need
 opt-in speed layers replace it:
 
 ```bash
-PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
+CC=gcc PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
     torchannel-run examples/re180_open/config.yaml
 ```
 
 - `TORCHANNEL_COMPILE=1` — torch.compile (Inductor/Triton) on the hot kernels
 - `TORCHANNEL_POISSON_CUDAGRAPH=1` — CUDA-graph capture of the FFT-Poisson solve
+- `CC=gcc` — the tridiagonal solver is built with Triton, which rejects `nvc`. If the
+  build fails the solver warns once and uses a slower one
 
 A CUDA-capability warning at startup on this card is expected and harmless.
 
@@ -191,6 +229,15 @@ YAML. See [`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md) for the full reference 
 
 ### Restarting
 
+```bash
+torchannel-run case.yaml --no-stats --t-max 50      # spin up, then look at it
+torchannel-run case.yaml --continue --t-max 150     # sample
+torchannel-run case.yaml --continue --t-max 300     # add samples to the same averages
+```
+
+`--continue` picks up the last checkpoint of the results folder, and
+`--continue --reset-stats` starts the averages again. The same in the config file:
+
 ```yaml
 initialization:
   field_file: "results_re180_open/fields.npz"
@@ -200,7 +247,13 @@ statistics:
 ```
 
 The results folder is preserved, `timeseries.npz` is appended, and statistics
-continue from the accumulated running sums.
+continue from the accumulated running sums. A run that blows up exits with status 1, so
+a job script can stop there.
+
+### SLURM
+
+The scripts in `slurm/` read the interpreter and data paths from `slurm/local.env`,
+which is not tracked: copy `slurm/local.env.example` and edit it.
 
 ---
 
@@ -211,18 +264,20 @@ torchannel/          the package
   solver.py            ChannelFlow: time loop, restart, adaptive dt, forcing
   timeseries.py        scalar history of a run
   operators.py         advection, diffusion, implicit z-diffusion, fused kernels
+  tridiag.py           batched tridiagonal solvers (Triton on CUDA)
   projection_fft.py    FFT + Thomas Poisson solver
   turbstats.py         running-sum turbulence statistics
   canopy.py            RKPM rigid-canopy IBM
   les.py               subgrid models (WALE, Vreman, Smagorinsky, custom)
-  obstacles.py         grid-aligned solids
+  obstacles.py         grid-aligned solids, obstacle_stats.py their 3-D statistics
   control.py           steppable control environment
   utils.py             grids, divergence, field I/O
   data/reference/      digitised reference DNS profiles
 examples/            runnable cases
 tests/               pytest suite; diagnostics/ holds older standalone scripts
 scripts/             converters, grid tools, plotting, benchmarks
-docs/                configuration, numerical methods, canopy
+slurm/               job scripts
+docs/                configuration, numerical methods, canopy, LES and obstacles
 ```
 
 Import from the package: `from torchannel.solver import ChannelFlow`.
