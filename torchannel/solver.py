@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import yaml
 
-from torchannel import _jit, operators
+from torchannel import _jit, operators, stencils
 from torchannel.initflow import (
     initialize_flow,
     initialize_flow_from_file,
@@ -142,6 +142,7 @@ class ChannelFlow:
         self._start_from_divergence_free(config, restart)
 
         self.rhs_prev = None        # explicit right-hand sides of the last step, for AB2
+        self._rhs_buffers = None    # the two alternating sets for stencils.momentum_rhs_imex_
         self._wall_velocity = None  # blowing/suction, see set_wall_velocity()
         # Hold the body force fixed. Not a config option: the temporal-order test
         # uses it to take the flow-rate constraint out of the scheme.
@@ -342,6 +343,9 @@ class ChannelFlow:
         # statistics and the canopy.
         self.dz_f_c = self.dz_f.to(self.dtype)
         self.dz_c_c = self.dz_c.to(self.dtype)
+        # reciprocals, for the kernels that only multiply (fp64 division is slow)
+        self._idz_f_c = (1.0 / self.dz_f).to(self.dtype)
+        self._idz_c_c = (1.0 / self.dz_c).to(self.dtype)
 
         self.cell_vol = (self.dx * self.dy * self.dz_f.view(1, 1, -1)).expand(self.nx, self.ny, self.nz)
         self.total_volume = self.Lx * self.Ly * self.Lz
@@ -565,6 +569,9 @@ class ChannelFlow:
     def _subtract_gradient(self, p, dt):
         """u <- u - dt grad(p). Pass dt as a 0-D tensor in the time loop: torch.compile
         guards on Python floats and would recompile whenever the adaptive dt changes."""
+        if stencils.project_(self.u, self.v, self.w, p, dt, self.nx, self.ny, self.nz,
+                             self.dx, self.dy, self._idz_c_c):
+            return
         self.u, self.v, self.w = project_velocity(
             self.u, self.v, self.w, p, self.nx, self.ny, self.nz,
             self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt)
@@ -778,6 +785,16 @@ class ChannelFlow:
         """Diffusion minus advection. IMEX leaves out the z-diffusion, which is implicit."""
         n = (self.nx, self.ny, self.nz)
         d = (self.dx, self.dy)
+        if not z_diffusion and stencils.available(self.u, self.v, self.w):
+            # One Triton kernel, into persistent buffers whose ghosts stay zero.
+            # Two sets alternate: the previous step's right-hand side is the AB2 history.
+            if self._rhs_buffers is None:
+                self._rhs_buffers = [tuple(torch.zeros_like(q) for q in (self.u, self.v, self.w))
+                                     for _ in range(2)]
+            out = self._rhs_buffers[0] if self.rhs_prev is not self._rhs_buffers[0] else self._rhs_buffers[1]
+            if stencils.momentum_rhs_imex_(self.u, self.v, self.w, out, *n, *d,
+                                           self._idz_c_c, self._idz_f_c, self.nu):
+                return out
         if self._use_fused:
             kernel = (operators.compute_momentum_rhs_fused_v2 if z_diffusion
                       else operators.compute_momentum_rhs_fused_imex)
@@ -868,10 +885,11 @@ class ChannelFlow:
             self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
         if self.rhs_prev is None:
             for q, h in zip((self.u, self.v, self.w), rhs):
-                q += dt * h
+                q.add_(h, alpha=dt)
         else:
+            # two in-place passes (6 field reads/writes) instead of five eager kernels
             for q, h, h_prev in zip((self.u, self.v, self.w), rhs, self.rhs_prev):
-                q += dt * (1.5 * h - 0.5 * h_prev)
+                q.add_(h, alpha=1.5 * dt).add_(h_prev, alpha=-0.5 * dt)
         self.rhs_prev = rhs
 
     def _apply_lagged_force(self, dt):

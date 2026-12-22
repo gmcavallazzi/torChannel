@@ -59,9 +59,9 @@ def _launch(kernel, grid, *args, **kw):
         return True
     except Exception as e:                                  # build / launch failure
         _triton_failed = True
-        print(f"WARNING: Triton tridiagonal kernel unavailable ({type(e).__name__}: "
-              f"{str(e).splitlines()[-1][:120]}); using PCR. On the GB10 set CC=gcc.",
-              flush=True)
+        print(f"WARNING: Triton kernel unavailable ({type(e).__name__}: "
+              f"{str(e).splitlines()[-1][:120]}); using the PyTorch paths (PCR for the "
+              f"tridiagonal solves). On the GB10 set CC=gcc.", flush=True)
         return False
 
 
