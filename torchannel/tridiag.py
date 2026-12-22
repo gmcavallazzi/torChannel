@@ -228,3 +228,177 @@ def tridiagonal_solve(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
     if use_thomas(d):
         return thomas_solve(thomas_factor(a, b, c), d)
     return pcr_solve(a, b, c, d)
+
+
+# -- In-place sweep along a contiguous axis ---------------------------------------
+#
+# The Thomas kernels above give one thread per column and walk along z one level
+# per load. With z the contiguous axis (the field layout), neighbouring threads read
+# addresses a whole column apart and each 8-byte load uses a quarter of the 32-byte
+# sector it fetches. `sweep_` keeps one thread per column and the plain Thomas
+# recurrences (least arithmetic: fp64 runs at 1/64 rate on the GB10) but loads four
+# contiguous levels per thread at a time, a whole sector, unpacked in registers.
+#
+# With a stencil (cm, c0, cp) the right-hand side is formed in the kernel from the
+# column itself, d_k = cm_k x_{k-1} + c0_k x_k + cp_k x_{k+1}: the explicit half of
+# Crank-Nicolson. The column then carries one boundary row at each end (ghost or
+# wall), read but not written, and the solve is in place: the field is read twice
+# and written twice, against ~10 passes for the same thing in PyTorch.
+
+_SWEEP_BC = 128       # columns per program, one per thread
+
+
+if _HAVE_TRITON:
+    @triton.jit
+    def _split4(t, BC: tl.constexpr):
+        # (BC, 4) -> four (BC,): levels 0..3, each column's levels in one thread
+        e, o = tl.split(tl.reshape(t, (BC, 2, 2)))
+        x0, x2 = tl.split(e)
+        x1, x3 = tl.split(o)
+        return x0, x1, x2, x3
+
+    @triton.jit
+    def _join4(x0, x1, x2, x3, BC: tl.constexpr):
+        return tl.reshape(tl.join(tl.join(x0, x2), tl.join(x1, x3)), (BC, 4))
+
+    @triton.jit
+    def _sweep_kernel(x_ptr, NCOL, N1, NQ, s0, s1, sq, sz,
+                      lo_ptr, ip_ptr, up_ptr, f0, f1,
+                      cm_ptr, c0_ptr, cp_ptr, N,
+                      STENCIL: tl.constexpr, BC: tl.constexpr):
+        # columns (i, j, q): q = real/imaginary part of a complex column
+        col = tl.program_id(0).to(tl.int64) * BC + tl.arange(0, BC)
+        cmask = col < NCOL
+        q = col % NQ
+        ij = col // NQ
+        i = ij // N1
+        j = ij - i * N1
+        xb = x_ptr + i * s0 + j * s1 + q * sq            # row 0 of each column
+        fb = i * f0 + j * f1                             # its factors (0: shared)
+        k4 = tl.arange(0, 4)
+        ct = ip_ptr.dtype.element_ty             # arithmetic in the factors' dtype
+        n_tiles = tl.cdiv(N, 4)
+
+        y = tl.zeros([BC], dtype=ct)
+        prev = tl.zeros([BC], dtype=ct)
+        if STENCIL:
+            prev = tl.load(xb - sz, mask=cmask, other=0.0).to(ct)
+        for t in range(0, n_tiles):
+            z0 = t * 4
+            k = z0 + k4
+            m = cmask[:, None] & (k < N)[None, :]
+            p = xb[:, None] + k[None, :] * sz
+            # with a stencil, row N (the boundary) is the upper neighbour of row N-1
+            # and may fall inside this tile: load it, store only rows < N
+            ml = cmask[:, None] & (k < N + STENCIL)[None, :]
+            x0, x1, x2, x3 = _split4(tl.load(p, mask=ml, other=0.0).to(ct), BC)
+            i0, i1, i2, i3 = _split4(tl.load(ip_ptr + fb[:, None] + k[None, :], mask=m, other=0.0), BC)
+            l0 = tl.load(lo_ptr + z0, mask=z0 < N, other=0.0)
+            l1 = tl.load(lo_ptr + z0 + 1, mask=z0 + 1 < N, other=0.0)
+            l2 = tl.load(lo_ptr + z0 + 2, mask=z0 + 2 < N, other=0.0)
+            l3 = tl.load(lo_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0)
+            if STENCIL:
+                # d_k = cm_k x_{k-1} + c0_k x_k + cp_k x_{k+1}; x_{k-1} of the first level
+                # is the previous tile's last one, kept from before it was overwritten
+                nxt = tl.load(xb + (z0 + 4) * sz, mask=cmask & (z0 + 4 <= N), other=0.0).to(ct)
+                x0, x1, x2, x3, prev = (
+                    tl.load(cm_ptr + z0, mask=z0 < N, other=0.0) * prev
+                    + tl.load(c0_ptr + z0, mask=z0 < N, other=0.0) * x0
+                    + tl.load(cp_ptr + z0, mask=z0 < N, other=0.0) * x1,
+                    tl.load(cm_ptr + z0 + 1, mask=z0 + 1 < N, other=0.0) * x0
+                    + tl.load(c0_ptr + z0 + 1, mask=z0 + 1 < N, other=0.0) * x1
+                    + tl.load(cp_ptr + z0 + 1, mask=z0 + 1 < N, other=0.0) * x2,
+                    tl.load(cm_ptr + z0 + 2, mask=z0 + 2 < N, other=0.0) * x1
+                    + tl.load(c0_ptr + z0 + 2, mask=z0 + 2 < N, other=0.0) * x2
+                    + tl.load(cp_ptr + z0 + 2, mask=z0 + 2 < N, other=0.0) * x3,
+                    tl.load(cm_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0) * x2
+                    + tl.load(c0_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0) * x3
+                    + tl.load(cp_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0) * nxt,
+                    x3)
+            y0 = (x0 - l0 * y) * i0
+            y1 = (x1 - l1 * y0) * i1
+            y2 = (x2 - l2 * y1) * i2
+            y3 = (x3 - l3 * y2) * i3
+            y = y3
+            tl.store(p, _join4(y0, y1, y2, y3, BC).to(x_ptr.dtype.element_ty), mask=m)
+
+        # The backward sweep reads y back, possibly from other threads than those
+        # that wrote it (the join): make the writes visible to the whole program.
+        # (Within a sweep a tile never reads what an earlier tile wrote.)
+        tl.debug_barrier()
+        x = tl.zeros([BC], dtype=ct)
+        for t in range(0, n_tiles):
+            z0 = (n_tiles - 1 - t) * 4                   # top down; levels >= N give 0
+            k = z0 + k4
+            m = cmask[:, None] & (k < N)[None, :]
+            p = xb[:, None] + k[None, :] * sz
+            y0, y1, y2, y3 = _split4(tl.load(p, mask=m, other=0.0).to(ct), BC)
+            u0, u1, u2, u3 = _split4(tl.load(up_ptr + fb[:, None] + k[None, :], mask=m, other=0.0), BC)
+            x3 = y3 - u3 * x
+            x2 = y2 - u2 * x3
+            x1 = y1 - u1 * x2
+            x0 = y0 - u0 * x1
+            x = x0
+            tl.store(p, _join4(x0, x1, x2, x3, BC).to(x_ptr.dtype.element_ty), mask=m)
+
+
+def sweep_factors(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor):
+    """Thomas factors (ip, up) of the matrices (a, b, c), along the last axis:
+    ip_k = 1 / (b_k - a_k up_{k-1}), up_k = c_k ip_k. Any leading shape."""
+    n = b.shape[-1]
+    if use_thomas(b):                                    # one kernel launch
+        _, up, ip, _ = thomas_factor(a.expand_as(b), b, c.expand_as(b))
+        return ip.view(b.shape), up.view(b.shape)
+    ip, up = torch.empty_like(b), torch.empty_like(b)
+    ip[..., 0] = 1.0 / b[..., 0]
+    up[..., 0] = c[..., 0] * ip[..., 0]
+    for k in range(1, n):
+        ip[..., k] = 1.0 / (b[..., k] - a[..., k] * up[..., k - 1])
+        up[..., k] = c[..., k] * ip[..., k]
+    return ip, up
+
+
+def sweep_(x: torch.Tensor, a: torch.Tensor, ip: torch.Tensor, up: torch.Tensor,
+           stencil=None) -> torch.Tensor:
+    """Solve tridiagonal systems along the last axis of x, in place.
+
+    x: (n0, n1, L), real or complex, any strides. a: (N,) lower diagonal, shared by
+    all columns (a[0] unused). ip, up: factors from `sweep_factors`, (N,) shared or
+    (n0, n1, N) one row per column, contiguous along the last axis.
+    stencil None: L = N, x is the right-hand side and becomes the solution.
+    stencil (cm, c0, cp), each (N,): L = N + 2, rows 1..N are replaced by the
+    solution for d_k = cm_k x_{k-1} + c0_k x_k + cp_k x_{k+1}; rows 0 and N+1 are
+    boundary values, read only.
+    """
+    N = a.shape[0]
+    inner = x[..., 1:N + 1] if stencil is not None else x
+    if use_thomas(x):
+        if x.is_complex():
+            xr = torch.view_as_real(inner)               # (n0, n1, N, 2)
+            nq, sq, sz = 2, xr.stride(3), xr.stride(2)
+        else:
+            xr, nq, sq, sz = inner, 1, 0, inner.stride(2)
+        n0, n1 = inner.shape[0], inner.shape[1]
+        shared = ip.dim() == 1
+        f0, f1 = (0, 0) if shared else (ip.stride(0), ip.stride(1))
+        cm, c0, cp = stencil if stencil is not None else (a, a, a)   # unused without
+        ncol = n0 * n1 * nq
+        if _launch(_sweep_kernel, (triton.cdiv(ncol, _SWEEP_BC),),
+                   xr, ncol, n1, nq, xr.stride(0), xr.stride(1), sq, sz,
+                   a, ip, up, f0, f1, cm, c0, cp, N,
+                   STENCIL=stencil is not None, BC=_SWEEP_BC):
+            return x
+    # reference, any device
+    if stencil is not None:
+        cm, c0, cp = stencil
+        d = cm * x[..., 0:N] + c0 * x[..., 1:N + 1] + cp * x[..., 2:N + 2]
+    else:
+        d = x.clone()
+    y = torch.empty_like(d)
+    y[..., 0] = d[..., 0] * ip[..., 0]
+    for k in range(1, N):
+        y[..., k] = (d[..., k] - a[k] * y[..., k - 1]) * ip[..., k]
+    for k in range(N - 2, -1, -1):
+        y[..., k] = y[..., k] - up[..., k] * y[..., k + 1]
+    inner.copy_(y)
+    return x

@@ -1,7 +1,8 @@
 import torch
 
 from torchannel import _jit
-from torchannel.tridiag import tridiagonal_solve
+
+from torchannel.tridiag import sweep_, sweep_factors, tridiagonal_solve
 
 """
 Staggered grid operators for incompressible Navier-Stokes equations.
@@ -358,247 +359,86 @@ def solve_tridiagonal_batch(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor,
     return tridiagonal_solve(a, b, c, d)
 
 
-@_jit.script
+def _z_laplacian(kind: str, nz: int, dz_c: torch.Tensor, dz_f: torch.Tensor,
+                 top_wall_bc_type: str):
+    """The three diagonals (lm, l0, lp) of d2/dz2 on the unknowns of one component.
+
+    u, v (cell centres, unknowns k = 0..nz-1): the ghosts are eliminated, -x at a
+    no-slip wall, +x at a free-slip one, so lm[0] = lp[-1] = 0.
+    w (faces, unknowns 1..nz-1): the walls are known values and stay in lm[0] and
+    lp[-1]; the caller moves them to the right-hand side.
+    """
+    if kind == 'w':
+        dz_l, dz_r, dz_n = dz_f[0:nz-1], dz_f[1:nz], dz_c[1:nz]
+    else:
+        dz_l, dz_r, dz_n = dz_c[0:nz], dz_c[1:nz+1], dz_f[0:nz]
+    lm = 1.0 / (dz_l * dz_n)
+    lp = 1.0 / (dz_r * dz_n)
+    l0 = -(lm + lp)
+    if kind != 'w':
+        # in-place tensor ops, never `x[0] = 0.0`: a Python number written into a
+        # CUDA tensor is a blocking copy (docs/PROFILING_GB10.md)
+        l0[0:1] -= lm[0:1]
+        lm[0:1].zero_()
+        if top_wall_bc_type == 'neumann':
+            l0[-1:] += lp[-1:]
+        else:
+            l0[-1:] -= lp[-1:]
+        lp[-1:].zero_()
+    return lm, l0, lp
+
+
+def diffuse_z_(field: torch.Tensor, kind: str, dt, nu: float, nx: int, ny: int, nz: int,
+               dz_c: torch.Tensor, dz_f: torch.Tensor, top_wall_bc_type: str = 'dirichlet',
+               theta: float = 0.5) -> torch.Tensor:
+    """Implicit z-diffusion of one velocity component, in place (theta method).
+
+        (I - theta dt nu D2) x^{n+1} = (I + (1-theta) dt nu D2) x^n
+
+    theta = 0.5 is Crank-Nicolson. kind 'u' or 'v' (cell centres in z) or 'w'
+    (faces; the wall values are kept). dt may be a 0-D tensor. The right-hand side
+    is formed inside the sweep from each column and its boundary rows (tridiag.sweep_),
+    so the field is read once and written once per sweep. Ghosts and walls are not
+    written.
+    """
+    lm, l0, lp = _z_laplacian(kind, nz, dz_c, dz_f, top_wall_bc_type)
+    alpha = theta * dt * nu
+    beta = (1.0 - theta) * dt * nu
+    a, b, c = -alpha * lm, 1.0 - alpha * l0, -alpha * lp
+    cm, c0, cp = beta * lm, 1.0 + beta * l0, beta * lp
+    if kind == 'w':
+        # the wall values w[0], w[nz] are known: their implicit coupling joins the
+        # explicit one on the right-hand side
+        cm[0:1] -= a[0:1]
+        cp[-1:] -= c[-1:]
+        a[0:1].zero_()
+        c[-1:].zero_()
+    a, b, c, cm, c0, cp = (t.to(field.dtype).contiguous() for t in (a, b, c, cm, c0, cp))
+    ip, up = sweep_factors(a, b, c)
+    sweep_(field[1:nx+1, 1:ny+1, :], a, ip, up, (cm, c0, cp))
+    return field
+
+
 def solve_implicit_diffusion_u(u: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
-                                dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
-                                theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
-    """
-    Solve implicit diffusion in z for u-component using theta-method.
-
-    theta = 0.5 → Crank-Nicolson (2nd order accurate, recommended)
-    theta = 1.0 → Backward Euler (1st order accurate)
-
-    Solves: (I - theta*dt*nu*d²/dz²)u^(n+1) = u^* + (1-theta)*dt*nu*d²u^*/dz²
-
-    Vectorized implementation using batched tridiagonal solver.
-    Solves all (nx*ny) columns in parallel - GPU optimized.
-
-    Returns updated u with implicit z-diffusion applied.
-    """
-    u_new = u.clone()
-    alpha = theta * dt * nu  # Implicit part coefficient
-
-    # Build tridiagonal coefficients for all k (vectorized)
-    # Shape: (nz,) for each coefficient
-    dz_left = dz_c[0:nz]     # Spacing from k-1 to k
-    dz_right = dz_c[1:nz+1]  # Spacing from k to k+1
-    dz_cell = dz_f[0:nz]     # Cell height at k
-
-    # Tridiagonal coefficients (interior formula)
-    coeff_lower = -alpha / (dz_left * dz_cell)  # a[k]
-    coeff_center = 1.0 + alpha * (1.0/dz_left + 1.0/dz_right) / dz_cell  # b[k]
-    coeff_upper = -alpha / (dz_right * dz_cell)  # c[k]
-
-    # Build tridiagonal matrix with boundary conditions
-    # Shape: (nz,) for each diagonal
-    a = coeff_lower.clone()
-    b = coeff_center.clone()
-    c = coeff_upper.clone()
-
-    # Bottom boundary (k=0): u[0] = -u[1] (no-slip at z=0)
-    # The ghost cell u[0] is eliminated: u[0] = -u[1]
-    # This modifies only the diagonal coefficient, upper coupling stays the same
-    a[0].zero_()  # No coupling to point below (it's been eliminated)
-    b[0] = coeff_center[0] - coeff_lower[0]  # Modified diagonal: adds 2*coeff_lower effect
-    # c[0] remains unchanged (coeff_upper[0])
-
-    # Top boundary (k=nz-1): depends on BC type
-    if top_wall_bc_type == 'neumann':
-        # Free-slip: u[nz] = u[nz-1] (Neumann BC: du/dz = 0)
-        # Ghost cell u[nz] is eliminated: u[nz] = u[nz-1]
-        # d2u/dz2 term: (u[nz]-u[nz-1])/dz_right becomes 0
-        # In tridiagonal system: -alpha * u[nz] becomes -alpha * u[nz-1]
-        # This adds to the diagonal term
-        b[nz-1] = coeff_center[nz-1] + coeff_upper[nz-1]
-    else:
-        # No-slip: u[nz] = -u[nz-1] (Dirichlet BC: u = 0)
-        # Ghost cell u[nz] is eliminated: u[nz] = -u[nz-1]
-        b[nz-1] = coeff_center[nz-1] - coeff_upper[nz-1]
-        
-    c[nz-1].zero_()  # No coupling to point above (it's been eliminated)
-
-    # RHS: u at current time step
-    # Shape: (nx, ny, nz)
-    d = u[1:nx+1, 1:ny+1, 1:nz+1].clone()
-
-    # Add explicit diffusion term for Crank-Nicolson: (1-theta)*dt*nu*d²u/dz²
-    if theta < 1.0:
-        beta = (1.0 - theta) * dt * nu
-        U = u[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+2) with ghost cells
-
-        # Vectorized d²u/dz² for all k (1 stencil op; broadcast dz over last axis).
-        # The generic interior stencil uses the ghosts U[0], U[nz+1]; the two wall
-        # columns are then overwritten with their exact BC closures so the result
-        # is independent of the ghost values (bit-identical to the old per-k loop).
-        d2u = ((U[:, :, 2:nz+2] - U[:, :, 1:nz+1]) / dz_right
-               - (U[:, :, 1:nz+1] - U[:, :, 0:nz]) / dz_left) / dz_cell
-        d2u[:, :, 0] = ((U[:, :, 2] - U[:, :, 1]) / dz_right[0]
-                        - 2.0 * U[:, :, 1] / dz_left[0]) / dz_cell[0]
-        if top_wall_bc_type == 'neumann':
-            d2u[:, :, nz-1] = (-(U[:, :, nz] - U[:, :, nz-1]) / dz_left[nz-1]) / dz_cell[nz-1]
-        else:
-            d2u[:, :, nz-1] = (-2.0 * U[:, :, nz] / dz_right[nz-1]
-                               - (U[:, :, nz] - U[:, :, nz-1]) / dz_left[nz-1]) / dz_cell[nz-1]
-        d += beta * d2u
-
-    # Solve batched tridiagonal system for all (i,j) columns
-    # Reshape to (nx*ny, nz) for batch processing
-    d_batch = d.reshape(nx*ny, nz)
-    x_batch = solve_tridiagonal_batch(a, b, c, d_batch)
-
-    # Reshape back and assign
-    u_new[1:nx+1, 1:ny+1, 1:nz+1] = x_batch.reshape(nx, ny, nz)
-
-    return u_new
+                               dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
+                               theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
+    """Implicit z-diffusion of u (theta method), returning a new field. See diffuse_z_."""
+    return diffuse_z_(u.clone(), 'u', dt, nu, nx, ny, nz, dz_c, dz_f, top_wall_bc_type, theta)
 
 
-@_jit.script
 def solve_implicit_diffusion_v(v: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
-                                dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
-                                theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
-    """
-    Solve implicit diffusion in z for v-component using theta-method.
-
-    theta = 0.5 → Crank-Nicolson (2nd order accurate, recommended)
-    theta = 1.0 → Backward Euler (1st order accurate)
-
-    Solves: (I - theta*dt*nu*d²/dz²)v^(n+1) = v^* + (1-theta)*dt*nu*d²v^*/dz²
-
-    Vectorized implementation using batched tridiagonal solver.
-    Solves all (nx*ny) columns in parallel - GPU optimized.
-
-    Returns updated v with implicit z-diffusion applied.
-    """
-    v_new = v.clone()
-    alpha = theta * dt * nu  # Implicit part coefficient
-
-    # Build tridiagonal coefficients (same as u-component)
-    dz_left = dz_c[0:nz]
-    dz_right = dz_c[1:nz+1]
-    dz_cell = dz_f[0:nz]
-
-    coeff_lower = -alpha / (dz_left * dz_cell)
-    coeff_center = 1.0 + alpha * (1.0/dz_left + 1.0/dz_right) / dz_cell
-    coeff_upper = -alpha / (dz_right * dz_cell)
-
-    a = coeff_lower.clone()
-    b = coeff_center.clone()
-    c = coeff_upper.clone()
-
-    # Bottom boundary (k=0): v[0] = -v[1] (no-slip at z=0)
-    a[0].zero_()
-    b[0] = coeff_center[0] - coeff_lower[0]
-    # c[0] unchanged
-
-    # Top boundary (k=nz-1): depends on BC type
-    if top_wall_bc_type == 'neumann':
-        # Free-slip: v[nz] = v[nz-1] (Neumann BC: dv/dz = 0)
-        b[nz-1] = coeff_center[nz-1] + coeff_upper[nz-1]
-    else:
-        # No-slip: v[nz] = -v[nz-1] (Dirichlet BC: v = 0)
-        b[nz-1] = coeff_center[nz-1] - coeff_upper[nz-1]
-        
-    c[nz-1].zero_()
-
-    # RHS: v at current time step
-    d = v[1:nx+1, 1:ny+1, 1:nz+1].clone()
-
-    # Add explicit diffusion term for Crank-Nicolson: (1-theta)*dt*nu*d²v/dz²
-    if theta < 1.0:
-        beta = (1.0 - theta) * dt * nu
-        V = v[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+2) with ghost cells
-
-        # Vectorized d²v/dz² for all k (see solve_implicit_diffusion_u).
-        d2v = ((V[:, :, 2:nz+2] - V[:, :, 1:nz+1]) / dz_right
-               - (V[:, :, 1:nz+1] - V[:, :, 0:nz]) / dz_left) / dz_cell
-        d2v[:, :, 0] = ((V[:, :, 2] - V[:, :, 1]) / dz_right[0]
-                        - 2.0 * V[:, :, 1] / dz_left[0]) / dz_cell[0]
-        if top_wall_bc_type == 'neumann':
-            d2v[:, :, nz-1] = (-(V[:, :, nz] - V[:, :, nz-1]) / dz_left[nz-1]) / dz_cell[nz-1]
-        else:
-            d2v[:, :, nz-1] = (-2.0 * V[:, :, nz] / dz_right[nz-1]
-                               - (V[:, :, nz] - V[:, :, nz-1]) / dz_left[nz-1]) / dz_cell[nz-1]
-        d += beta * d2v
-
-    # Solve batched tridiagonal system
-    d_batch = d.reshape(nx*ny, nz)
-    x_batch = solve_tridiagonal_batch(a, b, c, d_batch)
-
-    v_new[1:nx+1, 1:ny+1, 1:nz+1] = x_batch.reshape(nx, ny, nz)
-
-    return v_new
+                               dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
+                               theta: float = 0.5, top_wall_bc_type: str = 'dirichlet') -> torch.Tensor:
+    """Implicit z-diffusion of v (theta method), returning a new field. See diffuse_z_."""
+    return diffuse_z_(v.clone(), 'v', dt, nu, nx, ny, nz, dz_c, dz_f, top_wall_bc_type, theta)
 
 
-@_jit.script
 def solve_implicit_diffusion_w(w: torch.Tensor, dt: float, nx: int, ny: int, nz: int,
-                                dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
-                                theta: float = 0.5) -> torch.Tensor:
-    """
-    Solve implicit diffusion in z for w-component using theta-method.
-
-    theta = 0.5 → Crank-Nicolson (2nd order accurate, recommended)
-    theta = 1.0 → Backward Euler (1st order accurate)
-
-    Solves: (I - theta*dt*nu*d²/dz²)w^(n+1) = w^* + (1-theta)*dt*nu*d²w^*/dz²
-
-    Vectorized implementation using batched tridiagonal solver.
-    Solves all (nx*ny) columns in parallel - GPU optimized.
-
-    Note: w is staggered in z (lives at z-faces), so it uses different grid spacings.
-
-    Returns updated w with implicit z-diffusion applied.
-    """
-    w_new = w.clone()
-    alpha = theta * dt * nu  # Implicit part coefficient
-
-    # w has (nz-1) interior points in z-direction
-    n_interior = nz - 1
-
-    # Build tridiagonal coefficients for w (staggered in z)
-    # w[k] lives at z-faces, different from u/v
-    # Use dz_f for spacing between w-points, dz_c for cell centers
-    dz_left = dz_f[0:n_interior]      # Spacing to left
-    dz_right = dz_f[1:nz]              # Spacing to right
-    dz_cv = dz_c[1:nz]                 # Cell center spacing
-
-    coeff_lower = -alpha / (dz_left * dz_cv)
-    coeff_center = 1.0 + alpha * (1.0/dz_left + 1.0/dz_right) / dz_cv
-    coeff_upper = -alpha / (dz_right * dz_cv)
-
-    a = coeff_lower.clone()
-    b = coeff_center.clone()
-    c = coeff_upper.clone()
-
-    # Dirichlet walls: w[0] and w[nz] are known, so their coupling moves to the RHS
-    # (see below). They are zero unless wall blowing/suction is imposed.
-    # zero_(), never `= 0.0`: assigning a Python number into a CUDA tensor is a
-    # blocking host->device copy that stalls the CPU until the GPU queue drains
-    # (docs/PROFILING_GB10.md). Same in solve_implicit_diffusion_u/v.
-    a[0].zero_()
-    c[n_interior-1].zero_()
-
-    # RHS: w at current time step
-    W = w[1:nx+1, 1:ny+1, :]  # Shape: (nx, ny, nz+1), faces 0..nz (walls at 0, nz)
-    d = W[:, :, 1:nz].clone()
-    d[:, :, 0] -= coeff_lower[0] * W[:, :, 0]
-    d[:, :, n_interior-1] -= coeff_upper[n_interior-1] * W[:, :, nz]
-
-    # Add explicit diffusion term for Crank-Nicolson: (1-theta)*dt*nu*d²w/dz²
-    if theta < 1.0:
-        beta = (1.0 - theta) * dt * nu
-        # Row i of the system is face i+1: the second difference is centred THERE,
-        # like the implicit half. (It was once centred on face i.)
-        d2w = ((W[:, :, 2:nz+1] - W[:, :, 1:nz]) / dz_right
-               - (W[:, :, 1:nz] - W[:, :, 0:nz-1]) / dz_left) / dz_cv
-        d += beta * d2w
-
-    # Solve batched tridiagonal system
-    d_batch = d.reshape(nx*ny, n_interior)
-    x_batch = solve_tridiagonal_batch(a, b, c, d_batch)
-
-    w_new[1:nx+1, 1:ny+1, 1:nz] = x_batch.reshape(nx, ny, n_interior)
-
-    return w_new
+                               dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float,
+                               theta: float = 0.5) -> torch.Tensor:
+    """Implicit z-diffusion of w (theta method), returning a new field; the wall
+    values w[:, :, 0] and w[:, :, nz] are kept. See diffuse_z_."""
+    return diffuse_z_(w.clone(), 'w', dt, nu, nx, ny, nz, dz_c, dz_f, 'dirichlet', theta)
 
 
 # ==============================================================================
@@ -1144,6 +984,3 @@ import os as _os
 
 if _os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     compute_momentum_rhs_fused_imex = torch.compile(compute_momentum_rhs_fused_imex)
-    solve_implicit_diffusion_u = torch.compile(solve_implicit_diffusion_u)
-    solve_implicit_diffusion_v = torch.compile(solve_implicit_diffusion_v)
-    solve_implicit_diffusion_w = torch.compile(solve_implicit_diffusion_w)

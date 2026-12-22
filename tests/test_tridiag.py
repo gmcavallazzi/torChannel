@@ -130,3 +130,65 @@ def test_obstacle_implicit_diffusion_thomas_matches_pcr(top):
         for f, r in zip(ob._interior(u, v, w), ref):
             assert torch.allclose(f, r, atol=1e-11), float((f - r).abs().max())
         assert ob._factor_key == (dt, 0.7)
+
+
+def _diag_dominant(shape, n, dtype, device):
+    g = torch.Generator().manual_seed(3)
+    a = -torch.rand(shape + (n,), generator=g, dtype=dtype).to(device)
+    c = -torch.rand(shape + (n,), generator=g, dtype=dtype).to(device)
+    b = 2.5 + torch.rand(shape + (n,), generator=g, dtype=dtype).to(device)
+    return a, b, c
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 33])
+def test_sweep_reference_matches_dense_lu(n):
+    """CPU reference of sweep_: with a stencil, and per-column complex systems."""
+    a, b, c = _diag_dominant((), n, torch.float64, "cpu")
+    a[0] = 0
+    c[-1] = 0
+    ip, up = tridiag.sweep_factors(a, b, c)
+    cm, c0, cp = _diag_dominant((), n, torch.float64, "cpu")
+    x = torch.randn(4, 3, n + 2)
+    d = cm * x[..., :n] + c0 * x[..., 1:n + 1] + cp * x[..., 2:]
+    ref = _dense(a.expand(12, n), b.expand(12, n), c.expand(12, n), d.reshape(12, n))
+    y = x.clone()
+    tridiag.sweep_(y, a, ip, up, (cm, c0, cp))
+    assert torch.allclose(y[..., 1:n + 1].reshape(12, n), ref, atol=1e-12)
+    assert torch.equal(y[..., 0], x[..., 0]) and torch.equal(y[..., -1], x[..., -1])
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-13), (torch.float32, 1e-5)])
+@pytest.mark.parametrize("n", [1, 2, 5, 33, 230])     # partial last tiles of four levels
+def test_triton_sweep_matches_reference(dtype, tol, n):
+    """The Triton sweep against its torch reference: a stencil on a strided view of a
+    ghosted field (rows 0 and n+1 read, not written), and complex per-column systems."""
+    a, b, c = _diag_dominant((), n, dtype, "cuda")
+    ip, up = tridiag.sweep_factors(a, b, c)
+    st = _diag_dominant((), n, dtype, "cuda")
+    field = torch.randn(13, 11, n + 2, dtype=dtype, device="cuda")
+    got = field.clone()
+    tridiag.sweep_(got[1:12, 1:10, :], a, ip, up, st)
+    ref = field.clone()
+    tridiag._triton_failed = True                 # the reference path
+    try:
+        tridiag.sweep_(ref[1:12, 1:10, :], a, ip, up, st)
+    finally:
+        tridiag._triton_failed = False
+    assert torch.allclose(got, ref, atol=tol * ref.abs().max(), rtol=0)
+    assert torch.equal(got[0], field[0]) and torch.equal(got[:, :, -1], field[:, :, -1])
+
+    a2, b2, c2 = _diag_dominant((7, 5), n, dtype, "cuda")
+    ip2, up2 = tridiag.sweep_factors(a.expand(7, 5, n), b2, c2)
+    z = torch.randn(7, 5, n, dtype=torch.complex128 if dtype == torch.float64 else torch.complex64,
+                    device="cuda")
+    zr = torch.view_as_real(z.clone())
+    tridiag.sweep_(z, a, ip2, up2)
+    tridiag._triton_failed = True
+    try:
+        tridiag.sweep_(torch.view_as_complex(zr), a, ip2, up2)
+    finally:
+        tridiag._triton_failed = False
+    zg = torch.view_as_real(z)            # complex abs() needs NVRTC, absent on the GB10
+    assert torch.allclose(zg, zr, atol=tol * zr.abs().max(), rtol=0)

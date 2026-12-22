@@ -122,9 +122,9 @@ for step in range(n_steps):
 - `advection_w(u, v, w, ...)`: $(\mathbf{u} \cdot \nabla)w$
 
 **Implicit Diffusion (z-direction)**:
-- `solve_implicit_diffusion_u()`: Crank-Nicolson z-diffusion for u
-- `solve_implicit_diffusion_v()`: Crank-Nicolson z-diffusion for v
-- `solve_implicit_diffusion_w()`: Crank-Nicolson z-diffusion for w
+- `diffuse_z_(field, kind, ...)`: Crank-Nicolson z-diffusion of u, v or w, in place: the
+  explicit half is formed inside the tridiagonal sweep (`tridiag.sweep_`), so the field is
+  read twice and written twice. `solve_implicit_diffusion_{u,v,w}()` wrap it out of place.
 
 **Horizontal Diffusion (xy-directions)**:
 - `diffusion_xy_u()`: $\frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2}$

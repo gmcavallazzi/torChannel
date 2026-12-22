@@ -23,9 +23,7 @@ from torchannel.operators import (
     diffusion_xy_u,
     diffusion_xy_v,
     diffusion_xy_w,
-    solve_implicit_diffusion_u,
-    solve_implicit_diffusion_v,
-    solve_implicit_diffusion_w,
+    diffuse_z_,
 )
 from torchannel.projection import build_poisson_matrix, project_velocity, solve_poisson
 from torchannel.projection_fft import initialize_fft_solver, solve_poisson_fft
@@ -902,10 +900,9 @@ class ChannelFlow:
             self.obstacles.implicit_diffusion(self.u, self.v, self.w, lap_n, dt_t, self.nu,
                                               dt_value=dt)
             return
-        args = (dt_t, self.nx, self.ny, self.nz, self.dz_c_c, self.dz_f_c, self.nu)
-        self.u = solve_implicit_diffusion_u(self.u, *args, top_wall_bc_type=self.top_wall_bc_type)
-        self.v = solve_implicit_diffusion_v(self.v, *args, top_wall_bc_type=self.top_wall_bc_type)
-        self.w = solve_implicit_diffusion_w(self.w, *args)
+        for q, kind in ((self.u, 'u'), (self.v, 'v'), (self.w, 'w')):
+            diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
+                       self.dz_c_c, self.dz_f_c, self.top_wall_bc_type)
 
     def _force_canopy(self, dt_t):
         """Canopy forcing on the fully advanced velocity, right before the projection.

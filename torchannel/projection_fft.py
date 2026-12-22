@@ -2,6 +2,8 @@ import torch
 
 from torchannel import _jit
 
+from torchannel.tridiag import sweep_, sweep_factors
+
 
 def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='dirichlet',
                           method='thomas', dtype=torch.float64):
@@ -114,24 +116,25 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     workspace_p = torch.zeros(nx+2, ny+2, nz+2, device=device)
 
     data.update(tri_a=tri_a, tri_b=tri_b, tri_c=tri_c, workspace_p=workspace_p)
-    data.update(_thomas_factors(tri_a, tri_b, tri_c))
+    # Factors along z with the modes' native layout (z contiguous): the solve runs
+    # in place on the transformed field, without transposing it (tridiag.sweep_).
+    # The lower diagonal is the same for every mode.
+    #
+    # The modes are laid out (nx//2+1, ny, nz): real-to-complex along x, then complex
+    # along y, as two 1-D transforms (see solve_poisson_fft); the factors follow.
+    kxr = (2.0 / dx) * torch.sin(torch.fft.rfftfreq(nx, d=dx/(2*torch.pi), device=device) * dx / 2.0)
+    kyc = (2.0 / dy) * torch.sin(torch.fft.fftfreq(ny, d=dy/(2*torch.pi), device=device) * dy / 2.0)
+    kh2 = (kxr.view(-1, 1)**2 + kyc.view(1, -1)**2).unsqueeze(-1)       # (nx//2+1, ny, 1)
+    b_z = -coeff_sum.clone()                              # the z part, Neumann rows as above
+    b_z[0] += coeff_left[0]
+    b_z[-1] += coeff_right[-1]
+    b_xy = b_z.view(1, 1, -1) - kh2
+    c_xy = tri_c[1, 0].expand_as(b_xy).clone()            # any unpinned mode's row
+    b_xy[0, 0, 0] = 1.0                                   # pin the (0, 0) mode, as above
+    c_xy[0, 0, 0] = 0.0
+    ip, up = sweep_factors(tri_a[0, 0].expand_as(b_xy), b_xy, c_xy)
+    data.update(lower=tri_a[0, 0].contiguous(), ip=ip.contiguous(), up=up.contiguous())
     return data
-
-
-def _thomas_factors(a, b, c):
-    """Forward-elimination factors, stored with z FIRST so each level is contiguous.
-
-    They depend on the grid only. Recomputing them every step, on arrays with z
-    last (every level a strided gather), was 80% of the cost of the solve.
-    """
-    nz = b.shape[-1]
-    a, b, c = (t.reshape(-1, nz).T.contiguous() for t in (a, b, c))
-    inv_pivot, upper = 1.0 / b, torch.zeros_like(b)
-    upper[0] = c[0] * inv_pivot[0]
-    for k in range(1, nz):
-        inv_pivot[k] = 1.0 / (b[k] - a[k] * upper[k-1])
-        upper[k] = c[k] * inv_pivot[k]
-    return {'inv_pivot': inv_pivot, 'lower': a * inv_pivot, 'upper': upper}
 
 
 def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype):
@@ -181,15 +184,18 @@ def solve_poisson_fft(div, fft_data):
         modes = torch.fft.irfft2(modes, s=(nx, ny))
         p_interior = (modes.reshape(nz, -1).T @ fft_data['from_modes']).reshape(nx, ny, nz)
     else:
-        # z first: the transforms run on contiguous planes, and so does the sweep.
-        # rfft2: real input, complex output (nz, nx, ny//2+1), normalised by irfft2
-        p_hat = torch.fft.rfft2(div.permute(2, 0, 1).contiguous())
-        _thomas_sweep(p_hat.view(nz, -1), fft_data)
-        p_interior = torch.fft.irfft2(p_hat, s=(nx, ny)).permute(1, 2, 0)
+        # Transforms in x, y on the field as it is (nx, ny, nz), complex modes
+        # (nx//2+1, ny, nz); the z systems are solved in place along the contiguous
+        # z (transposing to z first cost two full copies, a quarter of the solve).
+        # Two 1-D transforms, real-to-complex along x first: 55 ms in fp64 at
+        # 576 x 432 x 230 on the GB10, against 75 for rfft2 in either order.
+        p_hat = torch.fft.fft(torch.fft.rfft(div, dim=0), dim=1)
+        sweep_(p_hat, fft_data['lower'], fft_data['ip'], fft_data['up'])
+        p_interior = torch.fft.irfft(torch.fft.ifft(p_hat, dim=1), n=nx, dim=0)
 
     # Use preallocated workspace (GPU optimization - avoids allocation every timestep)
+    # Every entry is rewritten below, the ghosts from the interior: no zero_() needed.
     p = fft_data['workspace_p']
-    p.zero_()  # CRITICAL: Clear workspace before reuse to avoid contamination
 
     # Fill interior
     p[1:nx+1, 1:ny+1, 1:nz+1] = p_interior
@@ -212,21 +218,6 @@ def solve_poisson_fft(div, fft_data):
     p[:, :, nz+1] = p[:, :, nz]
 
     return p
-
-
-def _thomas_sweep(x, factors):
-    """Solve in place, z first, with the factors of _thomas_factors.
-
-    Agrees with solve_tridiagonal to rounding, not bit for bit: it multiplies by
-    the stored inverse of the pivot where that function divides.
-    """
-    x.mul_(factors['inv_pivot'])
-    x = x.unbind(0)
-    lower, upper = factors['lower'].unbind(0), factors['upper'].unbind(0)
-    for k in range(1, len(x)):
-        x[k].sub_(lower[k] * x[k-1])
-    for k in range(len(x) - 2, -1, -1):
-        x[k].sub_(upper[k] * x[k+1])
 
 
 @_jit.script
