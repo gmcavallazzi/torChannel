@@ -667,11 +667,11 @@ def compute_momentum_rhs_fused_v2(
 
 
 @_jit.script
-def compute_momentum_rhs_fused_imex(
+def _momentum_rhs_imex(
     u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     nx: int, ny: int, nz: int,
     dx: float, dy: float,
-    dz_c: torch.Tensor, dz_f: torch.Tensor,
+    idz_c: torch.Tensor, idz_f: torch.Tensor,
     nu: float
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
@@ -699,7 +699,7 @@ def compute_momentum_rhs_fused_imex(
     nu_dy2 = nu * dy2_inv
 
     # Precompute z-grid reciprocals for advection
-    dz_f_inv = 1.0 / dz_f.view(1, 1, -1)
+    dz_f_inv = idz_f.view(1, 1, -1)
 
     # ==================================================================
     # U-COMPONENT: Fused advection + XY-diffusion (no Z-diffusion)
@@ -837,8 +837,7 @@ def compute_momentum_rhs_fused_imex(
     ww_top = w_interp * w_interp
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz-1] + w[1:nx+1, 1:ny+1, 1:nz])
     ww_bottom = w_interp * w_interp
-    dz_avg = dz_c[1:nz].view(1, 1, -1)
-    dwwdz = (ww_top - ww_bottom) / dz_avg
+    dwwdz = (ww_top - ww_bottom) * idz_c[1:nz].view(1, 1, -1)
 
     advection_w = duwdx + dvwdy + dwwdz
 
@@ -860,6 +859,18 @@ def compute_momentum_rhs_fused_imex(
     rhs_w[1:nx+1, 1:ny+1, 1:nz] = diffusion_xy_w - advection_w
 
     return rhs_u, rhs_v, rhs_w
+
+
+def compute_momentum_rhs_fused_imex(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
+                                    nx: int, ny: int, nz: int, dx: float, dy: float,
+                                    dz_c: torch.Tensor, dz_f: torch.Tensor, nu: float):
+    """Advection + xy-diffusion of the IMEX scheme, see _momentum_rhs_imex.
+
+    The reciprocal spacings are formed here, outside the compiled kernel: inside,
+    Inductor fuses 1/dz into every element, and an fp64 division is a long
+    instruction sequence at 1/64 rate on the GB10.
+    """
+    return _momentum_rhs_imex(u, v, w, nx, ny, nz, dx, dy, 1.0 / dz_c, 1.0 / dz_f, nu)
 
 
 # ==============================================================================
@@ -983,4 +994,4 @@ def compute_cfl_fused(
 import os as _os
 
 if _os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
-    compute_momentum_rhs_fused_imex = torch.compile(compute_momentum_rhs_fused_imex)
+    _momentum_rhs_imex = torch.compile(_momentum_rhs_imex)

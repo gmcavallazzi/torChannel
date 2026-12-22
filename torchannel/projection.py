@@ -1,6 +1,5 @@
+import os
 import torch
-
-from torchannel import _jit
 
 
 def build_poisson_matrix(nx, ny, nz, dx, dy, dz_c, dz_f, pin_pressure=True, top_wall_bc_type='dirichlet'):
@@ -143,26 +142,27 @@ def solve_poisson(A, div, nx, ny, nz, top_wall_bc_type='dirichlet'):
     return p
 
 
-@_jit.script
+def _project(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, p: torch.Tensor,
+             nx: int, ny: int, nz: int, idx: float, idy: float, idz_c: torch.Tensor, dt):
+    u[1:nx+1, 1:ny+1, 1:nz+1] -= dt * idx * (p[2:nx+2, 1:ny+1, 1:nz+1] - p[1:nx+1, 1:ny+1, 1:nz+1])
+    v[1:nx+1, 1:ny+1, 1:nz+1] -= dt * idy * (p[1:nx+1, 2:ny+2, 1:nz+1] - p[1:nx+1, 1:ny+1, 1:nz+1])
+    w[1:nx+1, 1:ny+1, 1:nz] -= (dt * idz_c[1:nz].view(1, 1, -1)
+                                * (p[1:nx+1, 1:ny+1, 2:nz+1] - p[1:nx+1, 1:ny+1, 1:nz]))
+    return u, v, w
+
+
 def project_velocity(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
                      p: torch.Tensor, nx: int, ny: int, nz: int,
                      dx: float, dy: float, dz_c: torch.Tensor, dz_f: torch.Tensor,
-                     dt: float):
+                     dt):
+    """Velocity correction u <- u - dt grad(p), in place (also returned).
+
+    The same face differences as compute_divergence, so L = D G exactly. The
+    reciprocal spacings are formed here, outside the compiled kernel (fp64
+    division is slow on the GB10, see operators.compute_momentum_rhs_fused_imex).
     """
-    Velocity correction: u = u* - dt*grad(p)
-    JIT-compiled for GPU performance
-    NOTE: Must use same grid spacing as compute_divergence for consistency
-    """
-    # Vectorized correction for u (x-faces) - GPU compatible
-    dp_dx = (p[2:nx+2, 1:ny+1, 1:nz+1] - p[1:nx+1, 1:ny+1, 1:nz+1]) / dx
-    u[1:nx+1, 1:ny+1, 1:nz+1] -= dt * dp_dx
+    return _project(u, v, w, p, nx, ny, nz, 1.0 / dx, 1.0 / dy, 1.0 / dz_c, dt)
 
-    # Vectorized correction for v (y-faces)
-    dp_dy = (p[1:nx+1, 2:ny+2, 1:nz+1] - p[1:nx+1, 1:ny+1, 1:nz+1]) / dy
-    v[1:nx+1, 1:ny+1, 1:nz+1] -= dt * dp_dy
 
-    # Vectorized correction for w (z-faces)
-    dp_dz = (p[1:nx+1, 1:ny+1, 2:nz+1] - p[1:nx+1, 1:ny+1, 1:nz]) / dz_c[1:nz].view(1, 1, -1)
-    w[1:nx+1, 1:ny+1, 1:nz] -= dt * dp_dz
-
-    return u, v, w
+if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
+    _project = torch.compile(_project)

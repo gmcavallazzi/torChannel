@@ -114,8 +114,53 @@ MODELS = {
 }
 
 
+def _sgs_terms(u, v, w, nut, open_xy, open_xz, open_yz, nx, ny, nz, idx, idy, idz_c, idz_f):
+    """sgs_rhs with the reciprocal spacings (idx, idy floats; idz_c, idz_f tensors)."""
+    X, Y, Z = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+    ue = torch.cat([u, u[1:2]], dim=0)          # ue[nx+1] == u[1], see advection_u
+    ve = torch.cat([v, v[:, 1:2]], dim=1)
+
+    # Normal stresses at cell centres (one periodic ghost cell past the seam).
+    t11 = 2.0 * nut[1:nx + 2, Y, Z] * (ue[1:nx + 2, Y, Z] - ue[0:nx + 1, Y, Z]) * idx
+    t22 = 2.0 * nut[X, 1:ny + 2, Z] * (ve[X, 1:ny + 2, Z] - ve[X, 0:ny + 1, Z]) * idy
+    t33 = 2.0 * nut[X, Y, Z] * (w[X, Y, 1:nz + 1] - w[X, Y, 0:nz]) * idz_f
+
+    # Shear stresses on edges. Index e of an edge axis is the face between cells
+    # e and e+1, e = 0..n. The edge viscosity is the mean of the four cells around it.
+    nx_ = 0.5 * (nut[:-1] + nut[1:])                       # x-faces 0..nx
+    n12 = 0.5 * (nx_[:, :-1, Z] + nx_[:, 1:, Z]) * open_xy
+    t12 = n12 * ((u[:, 1:, Z] - u[:, :-1, Z]) * idy + (v[1:, :, Z] - v[:-1, :, Z]) * idx)
+    n13 = 0.5 * (nx_[:, Y, :-1] + nx_[:, Y, 1:]) * open_xz
+    t13 = n13 * ((u[:, Y, 1:] - u[:, Y, :-1]) * idz_c + (w[1:, Y, :] - w[:-1, Y, :]) * idx)
+    ny_ = 0.5 * (nut[X, :-1] + nut[X, 1:])                 # y-faces 0..ny
+    n23 = 0.5 * (ny_[:, :, :-1] + ny_[:, :, 1:]) * open_yz
+    t23 = n23 * ((v[X, :, 1:] - v[X, :, :-1]) * idz_c + (w[X, 1:, :] - w[X, :-1, :]) * idy)
+
+    rhs_u = ((t11[1:] - t11[:-1]) * idx
+             + (t12[1:, 1:] - t12[1:, :-1]) * idy
+             + (t13[1:, :, 1:] - t13[1:, :, :-1]) * idz_f)
+    rhs_v = ((t12[1:, 1:] - t12[:-1, 1:]) * idx
+             + (t22[:, 1:] - t22[:, :-1]) * idy
+             + (t23[:, 1:, 1:] - t23[:, 1:, :-1]) * idz_f)
+    rhs_w = ((t13[1:, :, 1:nz] - t13[:-1, :, 1:nz]) * idx
+             + (t23[:, 1:, 1:nz] - t23[:, :-1, 1:nz]) * idy
+             + (t33[:, :, 1:] - t33[:, :, :-1]) * idz_c[1:nz])
+    return rhs_u, rhs_v, rhs_w, t13
+
+
+def _sgs_add(ru, rv, rw, u, v, w, nut, open_xy, open_xz, open_yz,
+             nx, ny, nz, idx, idy, idz_c, idz_f):
+    """Add the SGS force to the interiors of ru, rv, rw in place; returns t13."""
+    fu, fv, fw, t13 = _sgs_terms(u, v, w, nut, open_xy, open_xz, open_yz,
+                                 nx, ny, nz, idx, idy, idz_c, idz_f)
+    ru[1:nx + 1, 1:ny + 1, 1:nz + 1] += fu
+    rv[1:nx + 1, 1:ny + 1, 1:nz + 1] += fv
+    rw[1:nx + 1, 1:ny + 1, 1:nz] += fw
+    return t13
+
+
 def sgs_rhs(u, v, w, nut, open_xy, open_xz, open_yz,
-            nx, ny, nz, dx, dy, dz_c, dz_f):
+            nx, ny, nz, dx, dy, dz_c, dz_f, out=None):
     """Divergence of tau_ij = nu_t (du_i/dx_j + du_j/dx_i) on the staggered nodes.
 
     nut is ghosted, (nx+2, ny+2, nz+2). open_* are 0/1 edge masks (or the float
@@ -124,43 +169,26 @@ def sgs_rhs(u, v, w, nut, open_xy, open_xz, open_yz,
 
     Returns (rhs_u, rhs_v, rhs_w, t13): the first three on the interior nodes
     [1:nx+1, 1:ny+1, 1:nz+1] (w: [..., 1:nz]), t13 on z-faces for statistics.
+    With out = (rhs_u, rhs_v, rhs_w), full ghosted arrays, the three are added to
+    their interiors instead, in place (one pass fewer over each), and returned.
+
+    The spacings enter as reciprocals formed HERE, outside the compiled code. In
+    fp64 on the GB10 a division is a long instruction sequence at 1/64 rate, and
+    Inductor fuses a 1/dz computed inside into every element of the 3-D kernel:
+    116 -> 89 ms at 576 x 432 x 230 (with the add folded in, from 135).
     """
-    X, Y, Z = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
-    ue = torch.cat([u, u[1:2]], dim=0)          # ue[nx+1] == u[1], see advection_u
-    ve = torch.cat([v, v[:, 1:2]], dim=1)
-
-    # Normal stresses at cell centres (one periodic ghost cell past the seam).
-    t11 = 2.0 * nut[1:nx + 2, Y, Z] * (ue[1:nx + 2, Y, Z] - ue[0:nx + 1, Y, Z]) / dx
-    t22 = 2.0 * nut[X, 1:ny + 2, Z] * (ve[X, 1:ny + 2, Z] - ve[X, 0:ny + 1, Z]) / dy
-    t33 = 2.0 * nut[X, Y, Z] * (w[X, Y, 1:nz + 1] - w[X, Y, 0:nz]) / dz_f
-
-    # Shear stresses on edges. Index e of an edge axis is the face between cells
-    # e and e+1, e = 0..n.
-    nx_ = 0.5 * (nut[:-1] + nut[1:])                       # x-faces 0..nx
-    n12 = 0.5 * (nx_[:, :-1, Z] + nx_[:, 1:, Z]) * open_xy
-    t12 = n12 * ((u[:, 1:, Z] - u[:, :-1, Z]) / dy + (v[1:, :, Z] - v[:-1, :, Z]) / dx)
-    n13 = 0.5 * (nx_[:, Y, :-1] + nx_[:, Y, 1:]) * open_xz
-    t13 = n13 * ((u[:, Y, 1:] - u[:, Y, :-1]) / dz_c + (w[1:, Y, :] - w[:-1, Y, :]) / dx)
-    ny_ = 0.5 * (nut[X, :-1] + nut[X, 1:])                 # y-faces 0..ny
-    n23 = 0.5 * (ny_[:, :, :-1] + ny_[:, :, 1:]) * open_yz
-    t23 = n23 * ((v[X, :, 1:] - v[X, :, :-1]) / dz_c + (w[X, 1:, :] - w[X, :-1, :]) / dy)
-
-    rhs_u = ((t11[1:] - t11[:-1]) / dx
-             + (t12[1:, 1:] - t12[1:, :-1]) / dy
-             + (t13[1:, :, 1:] - t13[1:, :, :-1]) / dz_f)
-    rhs_v = ((t12[1:, 1:] - t12[:-1, 1:]) / dx
-             + (t22[:, 1:] - t22[:, :-1]) / dy
-             + (t23[:, 1:, 1:] - t23[:, 1:, :-1]) / dz_f)
-    rhs_w = ((t13[1:, :, 1:nz] - t13[:-1, :, 1:nz]) / dx
-             + (t23[:, 1:, 1:nz] - t23[:, :-1, 1:nz]) / dy
-             + (t33[:, :, 1:] - t33[:, :, :-1]) / dz_c[1:nz])
-    return rhs_u, rhs_v, rhs_w, t13
+    r = (1.0 / dx, 1.0 / dy, 1.0 / dz_c, 1.0 / dz_f)
+    if out is None:
+        return _sgs_terms(u, v, w, nut, open_xy, open_xz, open_yz, nx, ny, nz, *r)
+    t13 = _sgs_add(*out, u, v, w, nut, open_xy, open_xz, open_yz, nx, ny, nz, *r)
+    return (*out, t13)
 
 
 # Same opt-in torch.compile layer as operators.py.
 if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     velocity_gradient = torch.compile(velocity_gradient)
-    sgs_rhs = torch.compile(sgs_rhs)
+    _sgs_terms = torch.compile(_sgs_terms)
+    _sgs_add = torch.compile(_sgs_add)
     MODELS = {k: (torch.compile(f), c) for k, (f, c) in MODELS.items()}
 
 
@@ -225,12 +253,9 @@ class SubgridModel:
         """Update nu_t and add the SGS force to the explicit RHS, in place."""
         self.update(u, v, w)
         nx, ny, nz = self.nx, self.ny, self.nz
-        fu, fv, fw, self._t13 = sgs_rhs(
-            u, v, w, self.nu_t, *self._open, nx, ny, nz,
-            self.dx, self.dy, self.dz_c, self.dz_f)
-        rhs_u[1:nx + 1, 1:ny + 1, 1:nz + 1] += fu
-        rhs_v[1:nx + 1, 1:ny + 1, 1:nz + 1] += fv
-        rhs_w[1:nx + 1, 1:ny + 1, 1:nz] += fw
+        *_, self._t13 = sgs_rhs(u, v, w, self.nu_t, *self._open, nx, ny, nz,
+                                self.dx, self.dy, self.dz_c, self.dz_f,
+                                out=(rhs_u, rhs_v, rhs_w))
 
     def diffusive_dt(self, safety=0.5):
         """Largest stable dt for the explicit viscous terms.

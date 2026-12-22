@@ -439,21 +439,26 @@ def compute_bulk_velocity(u: torch.Tensor, cell_vol: torch.Tensor,
     return u_bulk
 
 
-@_jit.script
-def compute_divergence(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
-                      nx: int, ny: int, nz: int,
-                      dx: float, dy: float, dz_f: torch.Tensor) -> torch.Tensor:
-    """
-    Compute divergence of velocity field on staggered grid.
-    JIT-compiled for GPU performance.
-    """
-    # Vectorized computation using PyTorch slicing (GPU-compatible)
-    du_dx = (u[1:nx+1, 1:ny+1, 1:nz+1] - u[0:nx, 1:ny+1, 1:nz+1]) / dx
-    dv_dy = (v[1:nx+1, 1:ny+1, 1:nz+1] - v[1:nx+1, 0:ny, 1:nz+1]) / dy
-    dw_dz = (w[1:nx+1, 1:ny+1, 1:nz+1] - w[1:nx+1, 1:ny+1, 0:nz]) / dz_f[0:nz].view(1, 1, -1)
+def _divergence(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, nx: int, ny: int, nz: int,
+                idx: float, idy: float, idz_f: torch.Tensor) -> torch.Tensor:
+    return ((u[1:nx+1, 1:ny+1, 1:nz+1] - u[0:nx, 1:ny+1, 1:nz+1]) * idx
+            + (v[1:nx+1, 1:ny+1, 1:nz+1] - v[1:nx+1, 0:ny, 1:nz+1]) * idy
+            + (w[1:nx+1, 1:ny+1, 1:nz+1] - w[1:nx+1, 1:ny+1, 0:nz]) * idz_f[0:nz].view(1, 1, -1))
 
-    div = du_dx + dv_dy + dw_dz
-    return div
+
+def compute_divergence(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
+                       nx: int, ny: int, nz: int,
+                       dx: float, dy: float, dz_f: torch.Tensor) -> torch.Tensor:
+    """Divergence of the velocity on the staggered grid, at the cell centres.
+
+    The reciprocal spacings are formed here, outside the compiled kernel (fp64
+    division is slow on the GB10, see operators.compute_momentum_rhs_fused_imex).
+    """
+    return _divergence(u, v, w, nx, ny, nz, 1.0 / dx, 1.0 / dy, 1.0 / dz_f)
+
+
+if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
+    _divergence = torch.compile(_divergence)
 
 def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     """
