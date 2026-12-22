@@ -33,7 +33,7 @@ def _config(folder, **sections):
 
 def _canopy_config(folder, **sections):
     return _config(
-        folder, grid={'nz_canopy': 10, 'nz_outer': 12},
+        folder, grid={'nz': 22, 'nz_canopy': 10, 'nz_outer': 12},
         domain={'Ly': 4.0, 'Lz': 1.0, 'stretching_type': 'double', 'z_transition': 0.25},
         boundary_conditions={'top_wall': {'type': 'neumann'}},
         canopy={'enabled': True, 'h': 0.25, 'n_fil_x': 4, 'n_fil_y': 4, 'seed': 1,
@@ -80,24 +80,38 @@ def test_canopy_runs_in_every_precision(tmp_path, precision):
     assert float(flow.canopy_drag[0]) < 0       # the canopy slows the flow down
 
 
-@pytest.mark.parametrize('n_iter', [1, 2, 3])
 @pytest.mark.parametrize('incremental', [True, False])
-def test_canopy_auto_gain_is_stable(tmp_path, incremental, n_iter):
-    """With the incremental pressure and an odd number of passes a marker overshoot
-    grows at every step: 1.8/lambda_max, fine otherwise, blew up within 100 steps."""
-    path = _canopy_config(tmp_path, solver={'incremental_pressure': incremental})
-    with open(path) as f:
-        cfg = yaml.safe_load(f)
-    cfg['canopy']['forcing']['n_iter'] = n_iter
-    with open(path, 'w') as f:
-        yaml.safe_dump(cfg, f)
-    flow = ChannelFlow(path)
-    halved = incremental and n_iter % 2 == 1
-    assert flow.canopy_alpha == pytest.approx((0.9 if halved else 1.8) / flow.canopy.lambda_max)
+def test_canopy_forcing_converges_and_is_stable(tmp_path, incremental):
+    """The forcing leaves at most rtol of the marker slip, and the run stays bounded.
+
+    The relaxation it replaced had a gain whose stability depended on the
+    incremental pressure and the pass count; a converged solve has neither.
+    """
+    flow = ChannelFlow(_canopy_config(tmp_path, solver={'incremental_pressure': incremental}))
     for _ in range(150):
         flow.step_imex(2e-3)
         flow.current_step += 1
     assert float(flow.u.abs().max()) < 5.0
+    c = flow.canopy
+    u, v, w = flow.u.clone(), flow.v.clone(), flow.w.clone()
+    before = [c.interpolate(f, k).norm() for f, k in ((u, 'u'), (v, 'v'), (w, 'w'))]
+    c.apply_forcing(u, v, w, torch.tensor(2e-3), torch.tensor(1.0))
+    for f, k, b in zip((u, v, w), 'uvw', before):
+        assert c.interpolate(f, k).norm() <= c.rtol * b * (1 + 1e-9)
+
+
+def test_canopy_force_is_the_momentum_added(tmp_path):
+    """The returned force times dt is the momentum the forcing put on the grid."""
+    flow = ChannelFlow(_canopy_config(tmp_path))
+    c, nx, ny, nz = flow.canopy, flow.nx, flow.ny, flow.nz
+    u, v, w = torch.ones_like(flow.u), torch.zeros_like(flow.v), torch.zeros_like(flow.w)
+    u0 = u.clone()
+    force = c.apply_forcing(u, v, w, torch.tensor(1.0), torch.tensor(1.0))
+    vol = flow.dx * flow.dy * flow.dz_f.view(1, 1, -1)
+    added = ((u - u0)[1:nx + 1, 1:ny + 1, 1:nz + 1] * vol).sum()
+    assert float(force[0]) < 0
+    assert float(force[0]) == pytest.approx(float(added), rel=1e-10)
+    assert (u - u0)[0].abs().max() == 0                      # never the seam ghost
 
 
 def test_canopy_markers_sit_where_the_grid_says(tmp_path):

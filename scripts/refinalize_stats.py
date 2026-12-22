@@ -46,7 +46,8 @@ def build_grid(cfg):
     if stretching == 'double':
         return generate_double_stretched_grid(
             grd['nz_canopy'], grd['nz_outer'], dom['z_transition'], Lz,
-            dom.get('gamma_canopy', 2.0), dom.get('gamma_outer', 'auto'))
+            dom.get('gamma_canopy', 2.0), dom.get('gamma_outer', 'auto'),
+            dz_bed=dom.get('dz_bed'), dz_tip=dom.get('dz_tip'))
     if stretching == 'hybrid':
         return generate_hybrid_grid(
             grd['nz_uniform'], grd['nz_stretched'], dom['z_transition'], Lz,

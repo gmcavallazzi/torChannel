@@ -148,7 +148,8 @@ def reconstruct_grid(config, nx, ny, nz):
     if kind == 'double':
         z_c = generate_double_stretched_grid(
             grid['nz_canopy'], grid['nz_outer'], domain['z_transition'], Lz,
-            domain.get('gamma_canopy', 2.0), domain.get('gamma_outer', 'auto'))[1]
+            domain.get('gamma_canopy', 2.0), domain.get('gamma_outer', 'auto'),
+            dz_bed=domain.get('dz_bed'), dz_tip=domain.get('dz_tip'))[1]
     elif kind == 'hybrid':
         z_c = generate_hybrid_grid(grid['nz_uniform'], grid['nz_stretched'],
                                    domain['z_transition'], Lz, domain.get('gamma_stretched', 1.8))[1]

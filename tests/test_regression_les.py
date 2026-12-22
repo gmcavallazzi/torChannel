@@ -195,7 +195,8 @@ def test_custom_closure_is_called_and_used(tmp_path):
     flow = ChannelFlow(_config(tmp_path, les={"enabled": True}))
     flow.sgs.model = lambda g, d: torch.full_like(g[0][0], 0.01)
     flow.step_imex(flow.dt)
-    assert torch.all(flow.sgs.nu_t[1:-1, 1:-1, 1:-1] == 0.01)
+    # nu_t is evaluated in les.model_dtype (float32 by default)
+    assert torch.allclose(flow.sgs.nu_t[1:-1, 1:-1, 1:-1], torch.tensor(0.01, dtype=torch.float64), rtol=1e-7, atol=0)
 
 
 def test_dt_respects_the_explicit_viscous_limit(tmp_path):

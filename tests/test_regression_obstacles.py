@@ -194,7 +194,7 @@ def test_steady_drag_balances_on_a_stretched_grid(tmp_path):
     """Same budget with fine uniform cells up to the roof and stretched ones above,
     and with the pressure solved by eigenvectors."""
     flow = _march(ChannelFlow(_config(
-        tmp_path, n=(8, 8, 8), dt=1.5e-3, obstacles=CUBE, stretching="hybrid",
+        tmp_path, n=(8, 8, 9), dt=1.5e-3, obstacles=CUBE, stretching="hybrid",
         grid={"nz_uniform": 6, "nz_stretched": 3}, solver={"poisson": "diagonal"},
         domain={"z_transition": 0.6, "gamma_stretched": "auto"},
         flow={"pressure_gradient": 1.0})), 2000)

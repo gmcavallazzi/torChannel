@@ -21,9 +21,9 @@ import matplotlib.pyplot as plt
 
 plt.rcParams.update({'text.usetex': True, 'font.family': 'serif', 'font.size': 11})
 
-# step time dt max_div u_bulk u_tau forcing [canopy_Fx u_tau_tip]
+# step time dt max_div u_bulk u_tau forcing [canopy_Fx u_tau_tip] [more columns: ibm_it, nut/nu, ...]
 ROW = re.compile(r'^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.eE+-]+)\s+([\d.]+)\s+([\d.]+)'
-                 r'\s+([\d.eE+-]+)(?:\s+([\d.eE+-]+)\s+([\d.]+))?\s*$')
+                 r'\s+([\d.eE+-]+)(?:\s+([\d.eE+-]+)\s+([\d.]+))?(?:\s+[\d.eE+-]+)*\s*$')
 
 
 def parse_log(path):

@@ -1,5 +1,6 @@
 import math
 import os
+import numpy as np
 
 import torch
 
@@ -78,6 +79,53 @@ def _match_first_spacing(H, n, target):
     return 0.5 * (g_lo + g_hi)
 
 
+def _two_sided_tanh(L, n, d0, d1):
+    """Faces of a full tanh grid of n cells over [0, L], first cell d0, last d1.
+
+    Vinokur's two-sided form: u = (1 + tanh(delta (xi - 1/2)) / tanh(delta / 2)) / 2
+    clusters at both ends alike, and s = u / (A + (1 - A) u) tilts it, so the end
+    spacings can differ (their ratio is close to A^2). A and delta are solved for
+    so both end spacings are exact. float64 numpy; returns n + 1 faces.
+    """
+    xi = np.arange(n + 1) / n
+
+    def faces(A, delta):
+        u = 0.5 * (1.0 + np.tanh(delta * (xi - 0.5)) / np.tanh(0.5 * delta))
+        return L * u / (A + (1.0 - A) * u)
+
+    def bisect(f, lo, hi):              # f(lo) < 0 < f(hi), in log space
+        lo, hi = math.log(lo), math.log(hi)
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if f(math.exp(mid)) < 0:
+                lo = mid
+            else:
+                hi = mid
+        return math.exp(0.5 * (lo + hi))
+
+    def A_for(delta):                   # last/first spacing grows with A
+        def g(A):
+            z = faces(A, delta)
+            return math.log((z[-1] - z[-2]) / (z[1] - z[0])) - math.log(d1 / d0)
+        return bisect(g, 1e-4, 1e4)
+
+    def first(delta):
+        z = faces(A_for(delta), delta)
+        return math.log((z[1] - z[0]) / d0)    # falls as delta clusters harder
+
+    if first(1e-3) < 0:
+        raise ValueError(f"dz_bed={d0:.3e}, dz_tip={d1:.3e} need fewer than {n} cells "
+                         f"over {L}: even a nearly uniform grid is finer at both ends.")
+    delta = bisect(lambda d: -first(d), 1e-3, 50.0)
+    return faces(A_for(delta), delta)
+
+
+def max_neighbour_ratio(dz_f):
+    """Largest ratio between the heights of two neighbouring cells (>= 1)."""
+    r = dz_f[1:] / dz_f[:-1]
+    return torch.maximum(r, 1.0 / r).max().item()
+
+
 def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, device='cpu'):
     """
     Generate hybrid grid: uniform [0, z_transition] + stretched [z_transition, Lz].
@@ -151,7 +199,8 @@ def generate_hybrid_grid(nz_uniform, nz_stretched, z_transition, Lz, gamma, devi
     return z_f, z_c, dz_f, dz_c
 
 def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
-                                   gamma_canopy, gamma_outer, device='cpu'):
+                                   gamma_canopy, gamma_outer, device='cpu',
+                                   dz_bed=None, dz_tip=None):
     """
     Generate double-stretched grid for canopy flows: tanh clustering at BOTH
     the canopy bed (z=0) and the filament tips (z=z_transition), where the
@@ -168,11 +217,17 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
         z_transition: Canopy height h
         Lz: Total domain height
         gamma_canopy: Stretching parameter inside the canopy (symmetric tanh,
-                      higher = stronger clustering at bed and tips)
+                      higher = stronger clustering at bed and tips). Ignored
+                      when dz_bed and dz_tip are given.
         gamma_outer: Stretching parameter above the canopy (one-sided tanh,
                      higher = stronger clustering at the tips), or 'auto' to
                      solve for C1 continuity at the transition (recommended)
         device: Device for tensor allocation
+        dz_bed, dz_tip: Heights of the first cell at the bed and of the last
+                     cell below the tips. Given together, the canopy is a
+                     two-sided tanh with these exact end spacings: the bed and
+                     the tips have very different u_tau, so one gamma for both
+                     ends over-resolves the bed (Monti: u_tau,bed ~ u_tau,tip/4).
 
     Returns:
         z_f: Face coordinates (nz_canopy + nz_outer + 1 points)
@@ -180,11 +235,18 @@ def generate_double_stretched_grid(nz_canopy, nz_outer, z_transition, Lz,
         dz_f: Face spacing (nz_canopy + nz_outer points)
         dz_c: Center spacing (nz_canopy + nz_outer + 1 points)
     """
-    # Region 1: canopy [0, z_transition], symmetric tanh (cluster at both ends)
-    k_c = torch.linspace(0, nz_canopy, nz_canopy + 1, device=device)
-    xi_c = (2 * k_c / nz_canopy) - 1  # xi ∈ [-1, 1]
-    gamma_c = torch.tensor(gamma_canopy, device=device)
-    z_f_canopy = 0.5 * z_transition * (1 + torch.tanh(gamma_c * xi_c) / torch.tanh(gamma_c))
+    # Region 1: canopy [0, z_transition], full tanh (cluster at both ends)
+    if (dz_bed is None) != (dz_tip is None):
+        raise ValueError("Give dz_bed and dz_tip together, or neither (then gamma_canopy).")
+    if dz_bed is not None:
+        z_f_canopy = torch.tensor(_two_sided_tanh(z_transition, nz_canopy, dz_bed, dz_tip),
+                                  dtype=torch.float64, device=device)
+        gamma_canopy = f"two-sided (dz_bed={dz_bed:.3e}, dz_tip={dz_tip:.3e})"
+    else:
+        k_c = torch.linspace(0, nz_canopy, nz_canopy + 1, device=device)
+        xi_c = (2 * k_c / nz_canopy) - 1  # xi ∈ [-1, 1]
+        gamma_c = torch.tensor(gamma_canopy, device=device)
+        z_f_canopy = 0.5 * z_transition * (1 + torch.tanh(gamma_c * xi_c) / torch.tanh(gamma_c))
 
     # Region 2: outer [z_transition, Lz], one-sided tanh (fine at tips, coarse at top)
     H_outer = Lz - z_transition
@@ -485,7 +547,6 @@ def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, r
     Save flow fields to npz file (silent, no screen output).
     Intended to be overwritten during simulation for quick inspection.
     """
-    import numpy as np
     import torch
     filepath = os.path.join(results_folder, filename)
 
@@ -530,7 +591,6 @@ def load_flow_fields(filepath, device='cpu'):
             - time: simulation time (float)
             - u_tau, forcing: flow statistics (floats)
     """
-    import numpy as np
 
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Field file not found: {filepath}")

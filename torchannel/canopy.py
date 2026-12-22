@@ -4,9 +4,23 @@ RKPM-based immersed boundary method for rigid filamentous canopies.
 Direct-forcing IBM following Pinelli et al. (JCP 2010): Lagrangian markers on
 the filament surfaces, Roma (1999) kernel windows corrected by reproducing
 (moment) conditions so interpolation is exact for linear fields on the
-non-uniform staggered grid. Spreading is the transpose scaled by marker/cell
-volume ratio — force conservation follows from the partition of unity
-(sum of weights = 1), with NO global solve.
+non-uniform staggered grid. Spreading is the transpose divided by the node
+volume, so the momentum spread by a marker is exactly its coefficient (the
+weights sum to 1).
+
+The forcing is the converged direct forcing: every step, for each velocity
+component, the marker coefficients y solve
+
+    interp(u + spread(y)) = 0,   i.e.   S y = -interp(u),   S = interp o spread,
+
+so the velocity at every marker is zero (to rtol) after the forcing. S is
+symmetric positive definite (S_IK = sum_n W_I(n) W_K(n) / V_n), so this is
+Jacobi-preconditioned conjugate gradients, matrix-free, warm-started from the
+previous step's y. A fixed number of relaxation passes instead (the scheme this
+replaced) leaves a residual slip, fluid leaking through the filaments: 28x the
+converged slip and 0.2-0.7% less drag after 50-150 steps in the Monti canopy.
+There is no gain, no epsilon and no pass count: the converged answer does not
+depend on how the spreading is scaled, and it has no stability limit.
 
 Target configuration: Monti et al. (2022) "On the solidity parameter in canopy
 flows" — rigid wall-normal cylindrical filaments, each represented by rings of
@@ -15,13 +29,12 @@ grid cell, filaments placed RANDOMLY within their lattice tile to avoid
 artificially locking the canopy-layer/outer-layer exchange.
 
 All precomputation is batched torch on the target device (seconds, no MPI).
-The runtime path is static-shape gather / index_add_ only: no host syncs, no
-data-dependent control flow, safe alongside torch.compile and the CUDA-graphed
-Poisson solve.
+The runtime path is sparse matrix-vector products, a gather and a scatter, safe
+alongside torch.compile and the CUDA-graphed Poisson solve. The CG stopping test reads one scalar back per
+iteration (a host sync); fine next to ~50 ms of work per iteration.
 
-Note: index_add_ uses atomics on CUDA, so spreading is nondeterministic in the
-last bits between runs where marker supports overlap. Irrelevant for turbulence
-statistics.
+Spreading scatters onto unique nodes, so it is deterministic (sparse products
+from cuSPARSE may still differ in the last bit between library versions).
 """
 
 import math
@@ -44,7 +57,7 @@ class RigidCanopyIBM:
     Rigid canopy immersed boundary with RKPM transfer.
 
     Public API:
-        apply_forcing(u, v, w, dt_t, gain_t) -> (3,) drag tensor (in-place update of u, v, w)
+        apply_forcing(u, v, w, dt_t, ramp_t) -> (3,) drag tensor (in-place update of u, v, w)
         interpolate(field, comp)             -> (N_L,) marker values
         slip_rms(u, v, w)                    -> 0-D tensor diagnostic
         save_geometry(folder)
@@ -70,31 +83,34 @@ class RigidCanopyIBM:
         self.seed = int(cfg.get('seed', 0))
         self.diameter = float(cfg.get('diameter', 2.2 * dx))
         self.markers_per_ring = int(cfg.get('markers_per_ring', 4))
-        self.n_iter = int(cfg.get('forcing', {}).get('n_iter', 1))
-        self.normalize = bool(cfg.get('rkpm', {}).get('normalize', True))
+        forcing = cfg.get('forcing', {})
+        self.rtol = float(forcing.get('rtol', 1e-3))
+        self.max_iter = int(forcing.get('max_iter', 100))
+        gone = [k for k in ('alpha', 'n_iter') if k in forcing] + \
+               [f'rkpm.{k}' for k in ('normalize', 'epsilon') if k in cfg.get('rkpm', {})]
+        if gone:
+            print(f"WARNING: canopy {', '.join(gone)} no longer used: the forcing is solved "
+                  f"to forcing.rtol = {self.rtol:g} every step", flush=True)
 
         self._generate_filaments()
         self._generate_markers()
 
-        # Per-component RKPM transfer tensors (flat indices + weights)
-        self.idx = {}
-        self.w_int = {}
-        self.w_spr = {}
+        # Per-component sparse transfer operators, assembled once:
+        #   nodes[c]  the flat field indices the markers touch (unique, sorted)
+        #   Wi[c]     (N_L x n_nodes) interpolation, rows sum to 1
+        #   Ws[c]     (n_nodes x N_L) spreading = Wi^T / V_n
+        #   S[c]      (N_L x N_L)     Wi Ws, the marker coupling the forcing solves with
+        # Interpolation is a gather of the touched nodes and one SpMV, spreading one
+        # SpMV and a scatter onto unique nodes (no atomics: deterministic).
         import time
         t0 = time.time()
+        self.nodes, self.Wi, self.Ws, self.S, self.dinv = {}, {}, {}, {}, {}
         for comp in ('u', 'v', 'w'):
-            self.idx[comp], self.w_int[comp], self.w_spr[comp] = self._build_weights(comp)
-        if self.normalize:
-            self._normalize_response()
-        # Effective marker volumes AFTER all weight scalings: dV_eff[l] =
-        # sum_n w_spr[l,n] V_n, so that sum_l dU_l dV_eff[l] equals the grid
-        # momentum actually deposited (exact drag bookkeeping under epsilon)
-        self.dV_eff = {}
-        for comp in ('u', 'v', 'w'):
-            _, _, _, z_vol, _, shape = self._component_layout(comp)
-            k = self.idx[comp] % shape[2]
-            V_n = (self.dx * self.dy) * z_vol[k]
-            self.dV_eff[comp] = (self.w_spr[comp] * V_n).sum(dim=1).contiguous()
+            self._assemble(comp, *self._build_weights(comp))
+        self.y_prev = {c: torch.zeros(self.N_L, dtype=torch.float64, device=self.device)
+                       for c in self.S}
+        self.last_iters = {c: 0 for c in self.S}
+        self.last_residual = {c: 0.0 for c in self.S}
         if self.device.type == 'cuda':
             torch.cuda.synchronize()
         print(f"  RKPM weights built for {self.N_L} markers in {time.time()-t0:.2f} s", flush=True)
@@ -287,9 +303,10 @@ class RigidCanopyIBM:
             a = torch.linalg.solve(M, e0.expand(B, 4))
             W = torch.einsum('bni,bi->bn', p, a) * m_w                  # sum_n W = 1 exactly
 
-            # Spreading: transpose scaled by volume ratio (conservative)
+            # Spreading: transpose divided by the node volume. A marker coefficient y
+            # adds sum_n V_n (y W(n) / V_n) = y of momentum (sum_n W = 1).
             vol_safe = torch.where(vol > 0, vol, torch.ones_like(vol))
-            Ws = W * self.dV[lo:hi].unsqueeze(1) / vol_safe
+            Ws = W / vol_safe
 
             fi = (ix.view(B, 4, 1, 1) * sy + iy.view(B, 1, 4, 1)) * sz + iz.view(B, 1, 1, 4)
             flat_idx[lo:hi] = fi.reshape(B, n_sup)
@@ -298,113 +315,103 @@ class RigidCanopyIBM:
 
         return flat_idx, w_int.contiguous(), w_spr.contiguous()
 
-    def _apply_coupling(self, d, comp):
-        """A d where A = interp(spread(.)) is the marker-to-marker coupling."""
-        _, _, _, _, _, shape = self._component_layout(comp)
-        n_flat = shape[0] * shape[1] * shape[2]
-        work = torch.zeros(n_flat, dtype=torch.float64, device=self.device)
-        work.index_add_(0, self.idx[comp].reshape(-1),
-                        (d.unsqueeze(1) * self.w_spr[comp]).reshape(-1))
-        return (work[self.idx[comp]] * self.w_int[comp]).sum(dim=1)
+    @staticmethod
+    def _csr(rows, cols, vals, shape):
+        """CSR matrix with 32-bit indices from COO triplets (duplicates summed)."""
+        m = torch.sparse_coo_tensor(torch.stack([rows, cols]), vals, shape).coalesce()
+        m = m.to_sparse_csr()
+        return torch.sparse_csr_tensor(m.crow_indices().to(torch.int32),
+                                       m.col_indices().to(torch.int32), m.values(), shape)
 
-    def _normalize_response(self):
-        """Pinelli et al. (2010) epsilon scaling + stability-safe gain.
+    def _assemble(self, comp, idx, w_int, w_spr):
+        """Sparse Wi, Ws, S and the Jacobi preconditioner for one component."""
+        N, n_sup = idx.shape
+        nodes, col = torch.unique(idx.reshape(-1), return_inverse=True)
+        row = torch.arange(N, device=self.device).repeat_interleave(n_sup)
+        n_nodes = nodes.numel()
+        self.nodes[comp] = nodes
+        self.Wi[comp] = self._csr(row, col, w_int.reshape(-1), (N, n_nodes))
+        self.Ws[comp] = self._csr(col, row, w_spr.reshape(-1), (n_nodes, N))
+        # S = Wi Ws, by sparse-sparse product of the COO forms
+        Wi_coo = torch.sparse_coo_tensor(torch.stack([row, col]), w_int.reshape(-1), (N, n_nodes)).coalesce()
+        Ws_coo = torch.sparse_coo_tensor(torch.stack([col, row]), w_spr.reshape(-1), (n_nodes, N)).coalesce()
+        S = torch.sparse.mm(Wi_coo, Ws_coo).coalesce()
+        r, c = S.indices()
+        self.S[comp] = self._csr(r, c, S.values(), (N, N))
+        # Jacobi. Block-Jacobi on the 4x4 ring blocks saved < 1 CG iteration per step
+        # in the Monti canopy and cost more than it saved.
+        d = torch.zeros(N, dtype=torch.float64, device=self.device)
+        d[r[r == c]] = S.values()[r == c]
+        self.dinv[comp] = 1.0 / d
 
-        epsilon is the SELF-response normalization: scale each marker's spread
-        weights so that interpolating back its own spread footprint returns
-        exactly 1 (A_ll = 1). No coupled solve: with overlapping markers (4 per
-        cross-section ring) the full system A d = 1 is ill-conditioned — that
-        dense solve is what destabilized the removed implementation.
+    def _S(self, y, comp):
+        """S y = interp(spread(y)): the marker-to-marker coupling."""
+        return self.S[comp] @ y
 
-        Cross-talk between overlapping markers makes the largest eigenvalue of
-        A exceed 1. We estimate lambda_max matrix-free by power iteration; the
-        solver's 'auto' gain is stable_gain().
+    def _precondition(self, r, comp):
+        return r * self.dinv[comp]
+
+    def _solve(self, field, comp):
+        """Marker coefficients y with interp(field + spread(y)) = 0, to rtol.
+
+        Jacobi-preconditioned CG on S y = -interp(field), from the previous
+        step's y.
         """
-        self.lambda_max = 0.0
-        for comp in ('u', 'v', 'w'):
-            # epsilon: diagonal of A = same-marker interp*spread products
-            diag = (self.w_int[comp] * self.w_spr[comp]).sum(dim=1)
-            if (diag <= 0).any():
-                raise RuntimeError(f"Non-positive self-response in component {comp}")
-            self.w_spr[comp] = (self.w_spr[comp] / diag.unsqueeze(1)).contiguous()
-            print(f"  epsilon ({comp}): self-response 1/eps in "
-                  f"[{diag.min().item():.4f}, {diag.max().item():.4f}]", flush=True)
-
-            # power iteration for lambda_max of the normalized coupling
-            gen = torch.Generator().manual_seed(99)
-            q = torch.rand(self.N_L, generator=gen, dtype=torch.float64).to(self.device)
-            q = q / q.norm()
-            lam = 0.0
-            for _ in range(50):
-                Aq = self._apply_coupling(q, comp)
-                lam = Aq.norm().item()
-                q = Aq / max(lam, 1e-300)
-            self.lambda_max = max(self.lambda_max, lam)
-            print(f"  coupling lambda_max ({comp}) ~ {lam:.3f}", flush=True)
-
-    def max_gain(self, incremental_pressure):
-        """Largest stable forcing gain alpha.
-
-        The gain is not the size of the force, which follows from the velocity at the
-        markers. It is there because neighbouring markers overlap: each one correcting
-        its full slip would correct the same fluid lambda_max times.
-
-        One pass multiplies the velocity by 1 - alpha S I, with eigenvalues in
-        [1 - alpha lambda_max, 1], and n_iter passes by F = (1 - alpha S I)^n_iter. On
-        its own this is stable up to alpha = 2/lambda_max. With the incremental
-        pressure, grad(p^n) goes through F as well, and
-
-            p^{n+1} = (1 - L^-1 D F G) p^n + ...
-
-        grows if F has a negative eigenvalue, whatever the time step. An even n_iter
-        cannot have one; an odd n_iter needs alpha <= 1/lambda_max.
-        """
-        overshoot = incremental_pressure and self.n_iter % 2 == 1
-        return (1.0 if overshoot else 2.0) / self.lambda_max
-
-    def stable_gain(self, incremental_pressure):
-        """The 'auto' gain: 10% below the limit, and never above 1."""
-        return min(1.0, 0.9 * self.max_gain(incremental_pressure))
-
-    # ------------------------------------------------------------------ runtime
+        b = -self.interpolate(field, comp)
+        b_norm = b.norm().item()
+        tol = self.rtol * b_norm
+        y = self.y_prev[comp].clone()
+        r = b - self._S(y, comp)
+        z = self._precondition(r, comp)
+        p = z.clone()
+        rz = torch.dot(r, z)
+        res = r.norm().item()
+        it = 0
+        while res > tol and it < self.max_iter:
+            it += 1
+            Sp = self._S(p, comp)
+            a = rz / torch.dot(p, Sp)
+            y += a * p
+            r -= a * Sp
+            res = r.norm().item()
+            z = self._precondition(r, comp)
+            rz_new = torch.dot(r, z)
+            p = z + (rz_new / rz) * p
+            rz = rz_new
+        self.y_prev[comp] = y
+        self.last_iters[comp] = it
+        self.last_residual[comp] = res / b_norm if b_norm > 0 else 0.0
+        return y
 
     def interpolate(self, field, comp):
-        """Interpolate a full ghosted field to the markers. Returns (N_L,)."""
-        return (field.reshape(-1)[self.idx[comp]] * self.w_int[comp]).sum(dim=1)
+        """Interpolate a full ghosted field to the markers. Returns (N_L,), float64."""
+        return self.Wi[comp] @ field.reshape(-1)[self.nodes[comp]].to(torch.float64)
 
-    def _spread_increment(self, field, dU, comp):
-        """Add the spread of marker velocity increments dU (N_L,) to the field, in place."""
-        # weights and increments are float64, the field has the compute dtype
-        field.reshape(-1).index_add_(0, self.idx[comp].reshape(-1),
-                                     (dU.unsqueeze(1) * self.w_spr[comp]).reshape(-1).to(field.dtype))
+    def _spread(self, field, y, comp):
+        """Add the spread of marker coefficients y (N_L,) to the field, in place."""
+        # the nodes are unique: a plain scatter, no atomics
+        field.reshape(-1).index_add_(0, self.nodes[comp], (self.Ws[comp] @ y).to(field.dtype))
 
-    def apply_forcing(self, u, v, w, dt_t, gain_t):
-        """Direct forcing towards zero velocity at the markers (rigid canopy).
+    def apply_forcing(self, u, v, w, dt_t, ramp_t):
+        """Direct forcing to zero velocity at the markers (rigid canopy), converged.
 
         Updates u, v, w in place (interior nodes only; ghosts must be refreshed
-        by apply_bc afterwards, as the solver already does). Returns the total
-        canopy force on the fluid, (3,) device tensor (no host sync).
+        by apply_bc afterwards, as the solver already does). ramp_t (0-D, <= 1)
+        scales the applied correction during a start-up ramp. Returns the total
+        canopy force on the fluid, (3,) device tensor.
         """
-        acc_u = torch.zeros((), dtype=torch.float64, device=self.device)
-        acc_v = torch.zeros((), dtype=torch.float64, device=self.device)
-        acc_w = torch.zeros((), dtype=torch.float64, device=self.device)
-        fx_rings = torch.zeros(self.n_rings, dtype=torch.float64, device=self.device)
-        for _ in range(self.n_iter):
-            dU = -gain_t * self.interpolate(u, 'u')
-            dV = -gain_t * self.interpolate(v, 'v')
-            dW = -gain_t * self.interpolate(w, 'w')
-            self._spread_increment(u, dU, 'u')
-            self._spread_increment(v, dV, 'v')
-            self._spread_increment(w, dW, 'w')
-            mom_u = dU * self.dV_eff['u']
-            acc_u = acc_u + mom_u.sum()
-            acc_v = acc_v + (dV * self.dV_eff['v']).sum()
-            acc_w = acc_w + (dW * self.dV_eff['w']).sum()
-            fx_rings.index_add_(0, self.ring_id, mom_u)
+        acc = []
+        for field, comp in ((u, 'u'), (v, 'v'), (w, 'w')):
+            y = ramp_t * self._solve(field, comp)
+            self._spread(field, y, comp)
+            acc.append(y.sum())         # momentum added (the weights sum to 1)
+            if comp == 'u':
+                fx_rings = torch.zeros(self.n_rings, dtype=torch.float64, device=self.device)
+                fx_rings.index_add_(0, self.ring_id, y)
         # Streamwise force per wall-normal level (ring i <-> canopy cell i)
         self.last_fx_rings = fx_rings / dt_t
         # Force ON the fluid = momentum added per unit time (negative x-force = drag)
-        return torch.stack([acc_u, acc_v, acc_w]) / dt_t
+        return torch.stack(acc) / dt_t
 
     def slip_rms(self, u, v, w):
         """RMS residual marker velocity (diagnostic; call sparingly, e.g. every n_out)."""

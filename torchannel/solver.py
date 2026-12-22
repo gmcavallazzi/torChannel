@@ -38,11 +38,15 @@ from torchannel.utils import (
     generate_double_stretched_grid,
     generate_grid,
     generate_hybrid_grid,
+    max_neighbour_ratio,
     plot_grid,
     plot_profile,
     save_flow_fields,
     save_grid_csv,
 )
+
+# Neighbouring cells may differ in height by at most this factor (warning only).
+MAX_NEIGHBOUR_RATIO = 1.08
 
 # Layer-2 torch.compile (see operators.py): also fuse the remaining per-step
 # helpers — divergence, bulk velocity, and the projection correction. Opt-in via
@@ -148,7 +152,7 @@ class ChannelFlow:
         # with torch.as_tensor(x, device=cuda) every step is a blocking host->device
         # copy: the CPU waits for the GPU queue to drain and cannot run ahead.
         self._dt_t = torch.zeros((), device=self.device, dtype=torch.float64)
-        self._gain_t = torch.zeros((), device=self.device, dtype=torch.float64)
+        self._ramp_t = torch.zeros((), device=self.device, dtype=torch.float64)
 
     def _setup_device(self, config):
         name = config.get('compute', {}).get('device', 'auto')
@@ -209,7 +213,9 @@ class ChannelFlow:
 
     def _read_flow(self, config):
         """Domain, viscosity, forcing and the top wall."""
-        self.nx, self.ny, self.nz = (config['grid'][k] for k in ('nx', 'ny', 'nz'))
+        grid = config['grid']
+        self.nx, self.ny = grid['nx'], grid['ny']
+        self.nz = grid.get('nz')        # hybrid/double grids: the sum of their regions
         self.Lx, self.Ly, self.Lz = (config['domain'][k] for k in ('Lx', 'Ly', 'Lz'))
         self.dx = self.Lx / self.nx
         self.dy = self.Ly / self.ny
@@ -310,15 +316,26 @@ class ChannelFlow:
                 grid.get('nz_canopy', 100), grid.get('nz_outer', 200),
                 domain.get('z_transition', 0.25), self.Lz,
                 domain.get('gamma_canopy', 2.0), domain.get('gamma_outer', 'auto'),
-                device=self.device)
+                device=self.device,
+                dz_bed=domain.get('dz_bed'), dz_tip=domain.get('dz_tip'))
         else:
+            if self.nz is None:
+                raise KeyError("grid.nz is required for this stretching type")
             metrics = generate_grid(self.gamma, self.nz, self.Lz, device=self.device,
                                     stretching_type=self.stretching_type)
         self.z_f, self.z_c, self.dz_f, self.dz_c = metrics
         if self.stretching_type in ('hybrid', 'double'):
+            if self.nz is not None and self.nz != len(self.dz_f):
+                raise ValueError(f"grid.nz = {self.nz}, but the two regions add up to "
+                                 f"{len(self.dz_f)}: drop grid.nz or correct it")
             self.nz = len(self.dz_f)                # the two regions set nz
-            print(f"  Total grid cells: {self.nz}", flush=True)
-        print(f"Grid stretching type: {self.stretching_type}", flush=True)
+        ratio = max_neighbour_ratio(self.dz_f)
+        print(f"Grid stretching type: {self.stretching_type}  |  nz = {self.nz}, "
+              f"dz in [{self.dz_f.min().item():.3e}, {self.dz_f.max().item():.3e}], "
+              f"largest neighbour ratio {ratio:.4f}", flush=True)
+        if ratio > MAX_NEIGHBOUR_RATIO:
+            print(f"WARNING: neighbouring cells differ by more than {MAX_NEIGHBOUR_RATIO} "
+                  f"({ratio:.4f}): more cells or gentler stretching", flush=True)
 
         # Compute-dtype copies of the metrics, for every operator on the fields.
         # NOT optional: PyTorch promotes mixed dtypes silently, so a float64 metric
@@ -353,8 +370,7 @@ class ChannelFlow:
                                     self.dx, self.dy, self.dz_c_c, self.dz_f_c, self.nu,
                                     self.top_wall_bc_type, self.obstacles)
         if on['canopy']:
-            self._build_canopy(config['canopy'], config['domain'].get('z_transition', None),
-                               config.get('solver', {}).get('incremental_pressure', True))
+            self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -366,7 +382,7 @@ class ChannelFlow:
         else:
             self.delta = self.Lz / 2.0
 
-    def _build_canopy(self, cfg, z_transition, incremental_pressure):
+    def _build_canopy(self, cfg, z_transition):
         """Rigid canopy, RKPM direct-forcing IBM."""
         from torchannel.canopy import RigidCanopyIBM
         print("\nInitializing rigid canopy IBM (RKPM)...", flush=True)
@@ -379,17 +395,9 @@ class ChannelFlow:
                                      self.z_c, self.z_f, self.dz_f, self.dz_c,
                                      self.device)
         forcing = cfg.get('forcing', {})
-        alpha = forcing.get('alpha', 'auto')
-        limit = self.canopy.max_gain(incremental_pressure)
-        self.canopy_alpha = (self.canopy.stable_gain(incremental_pressure) if alpha == 'auto'
-                             else float(alpha))
-        if self.canopy_alpha > limit:
-            print(f"WARNING: canopy.forcing.alpha = {self.canopy_alpha:.3f} is above the "
-                  f"stability limit {limit:.3f}: the run will blow up", flush=True)
         self.canopy_ramp = int(forcing.get('ramp_steps', 200))
-        print(f"  forcing gain alpha = {self.canopy_alpha:.3f}"
-              f"{' (auto)' if alpha == 'auto' else ''}, limit {limit:.3f}, "
-              f"ramp_steps = {self.canopy_ramp}, n_iter = {self.canopy.n_iter}", flush=True)
+        print(f"  forcing: converged (CG to rtol {self.canopy.rtol:g}, at most "
+              f"{self.canopy.max_iter} iterations), ramp_steps = {self.canopy_ramp}", flush=True)
         self.canopy.save_geometry(self.results_folder)
         self.canopy_drag = torch.zeros(3, dtype=torch.float64, device=self.device)
 
@@ -908,8 +916,8 @@ class ChannelFlow:
         ramp = 1.0
         if self.canopy_ramp > 0:
             ramp = min(1.0, (self.current_step - self.initial_step) / self.canopy_ramp)
-        gain_t = self._gain_t.fill_(self.canopy_alpha * ramp)
-        self.canopy_drag = self.canopy.apply_forcing(self.u, self.v, self.w, dt_t, gain_t)
+        ramp_t = self._ramp_t.fill_(ramp)
+        self.canopy_drag = self.canopy.apply_forcing(self.u, self.v, self.w, dt_t, ramp_t)
 
     def _apply_bulk_forcing(self, dt):
         """Body force of the plain channel, as a uniform shift of u.
@@ -1028,7 +1036,7 @@ class ChannelFlow:
         header = (f"{'Step':>6} {'Time':>10} {'dt':>10} {'max(div)':>12} "
                   f"{'u_bulk':>10} {'u_tau':>10} {'forcing':>12}")
         if self.canopy is not None:
-            header += f" {'canopy_Fx':>12} {'u_tau_tip':>10}"
+            header += f" {'canopy_Fx':>12} {'u_tau_tip':>10} {'ibm_it':>6}"
         if self.obstacles is not None:
             header += f" {'form_drag':>10} {'fric_drag':>10} {'u_tau_tot':>10} {'leak':>9}"
         if self.sgs is not None:
@@ -1060,7 +1068,8 @@ class ChannelFlow:
         row = (f"{self.current_step:6d} {self.time:10.6f} {self.dt:10.6f} {diag['max_div']:12.3e} "
                f"{diag['u_bulk']:10.6f} {diag['u_tau']:10.6f} {diag['forcing']:12.3e}")
         if self.canopy is not None:
-            row += f" {diag['canopy_drag_x']:12.4e} {diag['u_tau_tip']:10.6f}"
+            row += (f" {diag['canopy_drag_x']:12.4e} {diag['u_tau_tip']:10.6f}"
+                    f" {sum(self.canopy.last_iters.values()):6d}")
         if self.obstacles is not None:
             row += (f" {diag['form_drag']:10.6f} {diag['fric_drag']:10.6f} "
                     f"{self.obstacles.friction_velocity(diag['forcing']):10.6f} {diag['leak']:9.2e}")

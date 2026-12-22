@@ -10,12 +10,16 @@ les:
   enabled: true
   model: wale          # wale | vreman | smagorinsky
   coefficient: 0.325   # optional; defaults 0.325 / 0.07 / 0.1
+  model_dtype: float32 # optional; nu_t (gradient + model) in fp32, the stress divergence in the field dtype
 ```
 
 Eddy-viscosity closures, `tau_ij = 2 nu_t S_ij`, with the full strain (the transpose
 part matters because `nu_t` varies). WALE and Vreman vanish in laminar shear and need
 no wall damping. Smagorinsky is undamped and wrong at walls; it is there as a baseline.
 
+- **nu_t in fp32.** On the GB10 fp64 is 1/64 of fp32 and the model algebra is
+  flop-bound: WALE took 376 ms per step at 576x432x230 in fp64, 12 ms in fp32,
+  with nu_t within 1e-6. `model_dtype: float64` restores the old behaviour.
 - **Wall-resolved only.** There is no wall model: keep `dz+ ~ 1` at the wall.
   `nu_t` is exactly zero on every wall, so wall stress stays purely molecular.
 - **Time step.** The term is explicit and adds a viscous limit, applied when

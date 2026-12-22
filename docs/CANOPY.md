@@ -22,15 +22,33 @@ Direct-forcing immersed boundary with RKPM transfer (Pinelli et al., JCP 2010):
 - Interpolation weights: Roma (1999) kernel windows corrected by linear
   reproducing conditions on the non-uniform staggered grid → exact linear
   interpolation, machine-precision partition of unity, one-sided supports at
-  the wall. Spreading = transpose × volume ratio (conservative, no global
-  solve), rescaled by the Pinelli ε self-response normalization.
-- Forcing gain: `alpha: auto` estimates the largest eigenvalue of the
-  marker-coupling operator (power iteration at init) and stays 10% below the
-  stability limit: `2/lambda_max`, or `1/lambda_max` with the incremental
-  pressure (default) and an odd `n_iter`. The automatic gain ignored the second
-  case between `661e268` and `fb5c463`, and such runs blew up; the Monti configs
-  use `n_iter: 2` and were not affected; `forcing.n_iter` multidirect iterations tighten the
-  no-slip at the markers.
+  the wall. Spreading = transpose ÷ node volume, so a marker coefficient y adds
+  exactly y of momentum.
+- **Converged direct forcing.** Every step, for each component, the marker
+  coefficients solve S y = −interp(u), S = interp∘spread (symmetric positive
+  definite): Jacobi-preconditioned CG, matrix-free, warm-started from the
+  previous step, to `forcing.rtol` (default 1e-3) of the slip before forcing,
+  `forcing.max_iter` at most. The velocity at the markers is then zero to rtol.
+  The solver prints the CG iterations of the step (u+v+w) as `ibm_it`.
+- **Assembled once, sparse.** Interpolation Wi (N_L × touched nodes), spreading
+  Ws = Wiᵀ/V and S = Wi Ws are CSR matrices with 32-bit indices (S: 28 nonzeros
+  per row). Interpolation = gather of the touched nodes (4.95 M of 58 M) + SpMV;
+  spreading = SpMV + scatter onto unique nodes (deterministic, no atomics). One
+  S product is 1.2 ms against 20 ms matrix-free. Monti canopy, 553k markers: the
+  forcing costs 61 ms per step (≈ 4/3/4 CG iterations at steady state), less than
+  the 102 ms of the two relaxation passes it replaced.
+- Why not a fixed number of relaxation passes (the scheme this replaced, with a
+  gain `alpha`, `n_iter` and an ε scaling of the spreading): it leaves a residual
+  slip, fluid leaking through the filaments. In the Monti canopy two passes left
+  28× the converged rms slip and 0.7% → 0.2% less canopy drag over the first
+  50 → 150 steps from the same field. The converged answer does not depend on
+  how the spreading is scaled (ε, Pinelli et al. 2010 eq. 47, only preconditions
+  it), and it has no gain, hence no stability limit. The old keys `alpha`,
+  `n_iter`, `rkpm.normalize`, `rkpm.epsilon` are ignored with a warning.
+- S is well conditioned with 4 markers per ring (cond ≈ 30 for u, v; ≈ 230 for
+  w, one filament); 8 per ring puts markers closer than the mesh, the failure
+  mode of Pinelli et al. (2010, table 1). Filaments within ~3.7 Δx of a
+  neighbour do the same locally, which costs CG iterations, not correctness.
 - The force is applied to u,v,w directly after the implicit z-diffusion and
   before the projection — it never enters the AB2 history, and it is fully
   compatible with `TORCHANNEL_COMPILE=1` and `TORCHANNEL_POISSON_CUDAGRAPH=1`
@@ -43,6 +61,15 @@ Direct-forcing immersed boundary with RKPM transfer (Pinelli et al., JCP 2010):
 clustering at **both** the canopy bed (z=0) and the filament tips
 (z = `z_transition` = `canopy.h`), one-sided stretching above.
 `gamma_outer: auto` solves for exact C1 continuity at the tips.
+
+Give `domain.dz_bed` and `domain.dz_tip` to make the canopy tanh two-sided
+(Vinokur form) with these exact end spacings; `gamma_canopy` is then ignored.
+Size each from its own friction velocity: in the Monti case u_tau,bed ~ 0.045 and
+u_tau,tip ~ 0.170, so a single symmetric gamma over-resolves the bed ~4x. The
+solver prints nz and the largest neighbour ratio, and warns above 1.08.
+
+dt is set by |w|/dz at the tips (|w| ~ 0.85 on the finest cells), not by the
+horizontal CFL, which would allow ~10x more: the tip spacing is the cost driver.
 
 ## Workflow
 
@@ -76,8 +103,8 @@ comparable with the paper.
 
 ```
 sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
-python scripts/check_stationarity.py results_canopy_paper --t-stats 25
-python scripts/compare_monti.py results_canopy_paper
+python scripts/check_stationarity.py results_canopy_paper_nz230 --t-stats 25
+python scripts/compare_monti.py results_canopy_paper_nz230
 ```
 
 `torchannel/data/reference/monti2022_canopy.csv` holds their θ = 0 profiles of U and of the three

@@ -181,7 +181,14 @@ class SubgridModel:
         self.dx, self.dy, self.dz_c, self.dz_f = dx, dy, dz_c, dz_f
         self.nu = nu
         self.top_wall_bc_type = top_wall_bc_type
-        self.widths = (dx, dy, dz_f.view(1, 1, -1))
+        # nu_t is a model coefficient: evaluated in fp32 whatever the field dtype.
+        # On the GB10 fp64 runs at 1/64 of fp32 and the WALE/Vreman algebra is
+        # flop-bound there: 376 ms -> 12 ms per step at 576x432x230, nu_t within
+        # 1e-6. The stress divergence (sgs_rhs) stays in the field dtype.
+        self.model_dtype = getattr(torch, str(cfg.get("model_dtype", "float32")))
+        self.widths = (dx, dy, dz_f.view(1, 1, -1).to(self.model_dtype))
+        self._dz_c_m = dz_c.to(self.model_dtype)
+        self._dz_f_m = dz_f.to(self.model_dtype)
         self.nu_t = torch.zeros(nx + 2, ny + 2, nz + 2, dtype=dz_f.dtype, device=dz_f.device)
 
         self.solid = None
@@ -196,12 +203,13 @@ class SubgridModel:
         self.t13_sum = torch.zeros(nz + 1, **acc)
         self._t13 = None
         print(f"LES: {name} (coefficient {self.coefficient}), wall-resolved, "
-              f"explicit SGS term", flush=True)
+              f"explicit SGS term, nu_t in {str(self.model_dtype).replace('torch.', '')}", flush=True)
 
     def update(self, u, v, w):
         """Recompute nu_t from the current velocity (ghosts must be current)."""
-        g = velocity_gradient(u, v, w, self.nx, self.ny, self.nz,
-                              self.dx, self.dy, self.dz_c, self.dz_f)
+        md = self.model_dtype
+        g = velocity_gradient(u.to(md), v.to(md), w.to(md), self.nx, self.ny, self.nz,
+                              self.dx, self.dy, self._dz_c_m, self._dz_f_m)
         nut = self.model(g, self.widths)
         if self.solid is not None:
             nut = nut.masked_fill(self.solid, 0.0)

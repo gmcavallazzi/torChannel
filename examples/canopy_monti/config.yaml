@@ -44,12 +44,9 @@ canopy:
   seed: 20260702
   diameter: 0.024
   markers_per_ring: 4
-  rkpm:
-    normalize: true
   forcing:
-    alpha: auto
     ramp_steps: 200
-    n_iter: 2
+    rtol: 1.0e-3
 statistics:
   n_stats: 250
   t_stats: 150.0

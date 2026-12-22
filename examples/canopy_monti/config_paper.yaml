@@ -4,20 +4,19 @@
 # Lz = 1 and h = 0.25. The other configs here have Lz = 1.25: a deeper flow.
 #
 #   sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
-#   python scripts/check_stationarity.py results_canopy_paper --t-stats 25
-#   python scripts/compare_monti.py results_canopy_paper
+#   python scripts/check_stationarity.py results_canopy_paper_nz230 --t-stats 10
+#   python scripts/compare_monti.py results_canopy_paper_nz230
 #
-# If the force still drifts after t = 25, go on and start the averages again:
+# If the force still drifts after t = 10, go on and start the averages again:
 #   RUN_ARGS="--continue --reset-stats --t-max 75" sbatch slurm/canopy_monti_gb10.sh \
 #       examples/canopy_monti/config_paper.yaml
 # Without --reset-stats the same adds samples.
 
-grid:                       # dz+ = 0.34 at the bed and the tips, as in the paper (0.35)
-  nx: 576                   # dx+ = dy+ = 12.63
+grid:                       # dx+ = dy+ = 12.63 as in the paper (576 x 432, d = 2.2 dx)
+  nx: 576
   ny: 432
-  nz: 300
-  nz_canopy: 120
-  nz_outer: 180
+  nz_canopy: 80             # nz = 230 (the paper has 300): neighbour ratio <= 1.08
+  nz_outer: 150             # top cell 1.1 dx
 
 domain:
   Lx: 6.283185307179586
@@ -25,8 +24,13 @@ domain:
   Lz: 1.0
   stretching_type: double
   z_transition: 0.25
-  gamma_canopy: 2.05
-  gamma_outer: auto
+  # dz+ = 0.45 in local units at both ends, from the paper's profiles (nu = 1/6000):
+  #   bed: u_tau = sqrt(nu dU/dz) = 0.045 (fig. 6)    -> dz = 0.45 nu / 0.045
+  #   tip: u_tau = sqrt(f (H - h)) = 0.170 (f = 0.0387) -> dz = 0.45 nu / 0.170
+  # The tip is 0.51 in the paper's units (Re_tau = 1157.5; they use 0.35).
+  dz_bed: 1.6667e-3
+  dz_tip: 4.4118e-4
+  gamma_outer: auto         # C1 at the tips
 
 flow:
   Re: 6000.0                # U_b H / nu on the whole depth
@@ -36,10 +40,9 @@ flow:
 boundary_conditions:
   top_wall: {type: neumann}
 
-initialization:             # the last field of July 2026, its lowest 1.0: same canopy
+initialization:             # the 300-point run at t = 16.8 (step 108000), same domain
   type: interpolate
-  field_file: results_canopy_july2026/fields.npz
-  source_half: lower
+  field_file: results_canopy_paper/fields.npz
 
 time:
   scheme: IMEX
@@ -53,6 +56,10 @@ time:
 
 solver: {type: fft}
 
+les:                        # wall-resolved LES, as the paper (they use ILSA, Piomelli et al. 2015)
+  enabled: true
+  model: wale
+
 canopy:
   enabled: true
   h: 0.25
@@ -62,16 +69,15 @@ canopy:
   seed: 20260702
   diameter: 0.024           # 2.2 dx
   markers_per_ring: 4
-  rkpm: {normalize: true}
-  forcing: {alpha: auto, ramp_steps: 0, n_iter: 2}
+  forcing: {ramp_steps: 0, rtol: 1.0e-3, max_iter: 100}   # zero slip at the markers, to rtol
 
 statistics:
   n_stats: 100
-  t_stats: 25.0             # about 6 turnovers (H - h) / u_tau
+  t_stats: 10.0             # the seed field already had 16.8 time units
   spectra_z: [0.125, 0.25, 0.75]
 
 output:
-  results_folder: results_canopy_paper
+  results_folder: results_canopy_paper_nz230
   n_out: 50
   n_save: 2000
   n_snapshot: 20000         # keep fields_t<time>.npz, 2.4 GB each
