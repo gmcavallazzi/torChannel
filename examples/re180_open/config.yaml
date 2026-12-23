@@ -3,9 +3,8 @@
 # ==============================================================================
 # Open channel: no-slip bottom wall, free-slip (symmetry) top. delta = Lz = 1.
 #
-# Seeded from an equilibrated CaNS field (CaNS_DRL/run0_theory_big,
-# no_actuation_lumley/fld_0120.bin -> Re_tau = 180.7, u_bulk = 1.0), converted
-# with scripts/cans_to_npz.py and regridded by the 'interpolate' initializer.
+# Starts from the lower half of a closed channel at the same Re_b, in the same box
+# (python scripts/fetch_seeds.py re180), regridded by the 'interpolate' initializer.
 #
 # BOX: 4pi x 2pi. Streamwise matches MKM chan180; spanwise is wider (2pi vs
 # their 4pi/3 = 4.189, verified from their own spectra: dk_z = 1.5).
@@ -16,10 +15,8 @@
 # match is the RESOLUTION: dz+ at the wall < 0.4, dx+ < 12, dy+ < 6. At the
 # achieved Re_tau = 179.7 this grid gives 0.37, 11.76, 5.88.
 #
-# NOTE the CaNS box is 10.68 x 3.2 and this box is 4pi x 2pi, so 'interpolate'
-# stretches the seed ~18% in x and ~2x in y. Spanwise streak spacing therefore
-# arrives wrong and needs the transient below to re-equilibrate. This also means
-# comparison against the CaNS baseline is STATISTICAL, not like-for-like.
+# The seed crosses the free surface at z = 1 with w != 0; the first projection removes
+# that, and the flow near the surface needs the transient below to adjust.
 # ------------------------------------------------------------------------------
 
 grid:
@@ -59,7 +56,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"          # fresh start: time resets to 0, field rescaled to U_bulk
-  field_file: "examples/re180_open/seed180_cans.npz"
+  field_file: "seeds/tor180c256_seed.npz"
 
 solver:
   type: "fft"
@@ -85,7 +82,7 @@ output:
 statistics:
   # NOTE: the enable switch is n_stats > 0. There is no 'enabled' key.
   n_stats: 50        # ~660 samples over the 400 t.u. averaging window
-  t_stats: 100.0     # start after the box-stretch transient has died out
+  t_stats: 100.0     # after the change from a closed to an open channel
   output_file: "turbulence_stats.npz"
   state_file: "turbulence_stats_state.npz"
 

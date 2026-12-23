@@ -39,9 +39,10 @@ flow:
 boundary_conditions:
   top_wall: {type: neumann}
 
-initialization:             # the 300-point run at t = 16.8 (step 108000), same domain
+initialization:             # a developed field of this flow with 300 points in z
+                            # (python scripts/fetch_seeds.py canopy)
   type: interpolate
-  field_file: results_canopy_paper/fields.npz
+  field_file: seeds/canopy_monti_576x432x300.npz
 
 time:
   scheme: "AB2"

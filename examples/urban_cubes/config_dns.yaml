@@ -14,7 +14,7 @@
 # it shows that averaging over 50 leaves a spurious dispersive stress above the
 # cubes, from slowly wandering streamwise circulations.
 #
-# 2.1M cells, d+ = 15.6. Started from the h/32 LES (run config.yaml first).
+# 2.1M cells, d+ = 15.6. Starts from an h/64 LES field (python scripts/fetch_seeds.py cubes).
 #
 #   torchannel-run examples/urban_cubes/config_dns.yaml --no-stats --t-max 200
 #   python scripts/check_stationarity.py results_urban_dns32        # settled?
@@ -52,7 +52,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"
-  field_file: "results_urban_les32/fields_final.npz"
+  field_file: "seeds/cubes_staggered_256x256x256.npz"
 
 solver: {type: "fft"}
 

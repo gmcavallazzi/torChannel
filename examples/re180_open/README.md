@@ -13,41 +13,22 @@ validation figures and the base flow for the control examples.
 | averaging | 200 t.u. after a 50 t.u. transient ≈ 13 eddy turnovers (δ/u_τ = 15.7) |
 | cost | ~1.1 h on one GB10 |
 
-## Regenerating the seed field
+## Start field
 
-`seed180_cans.npz` (207 MB) is **not** committed. Regenerate it from the CaNS
-checkpoint with the bundled converter:
+A developed closed channel at the same Re_b, in the same 4π × 2π box:
 
 ```bash
-python scripts/cans_to_npz.py \
-    /path/to/cans_run/data \
-    examples/re180_open/seed180_cans.npz \
-    --fld ../theory_dump/no_actuation_lumley/fld_0120.bin \
-    --Lx 10.68 --Ly 3.2 --nu 3.4843e-4
+python scripts/fetch_seeds.py re180      # 548 MB, into seeds/
 ```
 
-Expected output: `u_bulk = 1.000000  u_tau = 0.06295  Re_tau = 180.7`.
-
-Note `grid.out` lives in `run0_theory_big/data/`, not alongside the field dumps —
-hence the `../` in `--fld`.
-
-**Pick a late snapshot.** The `no_actuation_lumley` series is a spin-up followed
-by a long plateau: `fld_0001` sits at Re_τ = 154, and u_τ only settles into its
-179–187 band (mean ≈ 183) from roughly `fld_0020` onward, holding there through
-`fld_0120`. Seeding from an early file starts the flow ~15% low in drag. The `t`
-resets visible at `fld_0011/0026/0041/0061` are DRL episode boundaries; u_τ runs
-continuously across them.
-
-Any equilibrated turbulent field works as a seed — this one is used because it is
-closest to the target flow.
+`initialization.type: interpolate` takes its lower half and regrids it, and the run starts
+at t = 0. Any developed channel field works. `scripts/cans_to_npz.py` converts a CaNS
+checkpoint.
 
 ## Caveats worth stating in any figure
 
-- **The seed gets stretched.** The CaNS box is 10.68 × 3.2 and this box is
-  4π × 2π, so the `interpolate` initializer maps x/y proportionally: ~18% stretch
-  in x, ~2× in y. Spanwise streak spacing therefore arrives wrong and needs the
-  100 t.u. transient to re-equilibrate. It also means comparison against the CaNS
-  baseline is **statistical, not like-for-like**.
+- **The seed is a closed channel.** The flow near the free surface has to adjust, so the
+  first 100 t.u. are discarded (`t_stats`).
 - **MKM is a closed channel.** Expect agreement in the near-wall region and a
   genuine, explainable difference toward the centreline. Label it rather than
   hide it.

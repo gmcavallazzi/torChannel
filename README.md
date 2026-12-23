@@ -58,11 +58,27 @@ or equivalently `python main.py examples/quickstart/config.yaml`. It is a small 
 channel that needs no input file and also runs on a CPU, to check the installation. It is
 too coarse and too short to give turbulence statistics.
 
-The other examples are real cases, and they start from a turbulent field that is too large
-to ship. [`examples/re180_open/README.md`](examples/re180_open/README.md) describes the
-Re_τ = 180 open channel on 192×192×128 and how to convert a CaNS field for it. Any
-developed channel field saved by torChannel also works, from a different grid or box too,
-with `initialization.type: interpolate`.
+The other examples are real cases, and they start from a developed turbulent field.
+Download the one you need into `seeds/`, where the configurations look for it:
+
+```bash
+python scripts/fetch_seeds.py re180
+torchannel-run examples/re180_open/config.yaml
+```
+
+| seed | flow | grid | size | used by |
+|---|---|---|---:|---|
+| `re180` | closed channel, Re_τ = 180 | 256 × 256 × 256 | 0.5 GB | [`re180_closed`](examples/re180_closed/), [`re180_open`](examples/re180_open/), [`les_re395`](examples/les_re395/) |
+| `re395` | closed channel, Re_τ = 395 | 384 × 256 × 200 | 0.6 GB | |
+| `re912` | closed channel, Re_τ = 912 | 768 × 640 × 320 | 5.1 GB | |
+| `canopy` | rigid canopy, Monti et al. (2022) | 576 × 432 × 300 | 2.4 GB | [`canopy_monti/config_paper.yaml`](examples/canopy_monti/config_paper.yaml) |
+| `cubes` | staggered cubes, Coceal et al. (2006) | 256 × 256 × 256 | 0.3 GB | [`urban_cubes`](examples/urban_cubes/) |
+
+They are on Zenodo, [10.5281/zenodo.22099568](https://doi.org/10.5281/zenodo.22099568),
+under CC-BY-4.0. `initialization.type: interpolate` starts from any of them, or from any
+field saved by torChannel, on a different grid or box too.
+[slChannel](https://github.com/gmcavallazzi/SLchannel) reads the same files, and
+[cuchannel](https://github.com/gmcavallazzi/cuchannel) the closed channels.
 
 Post-process:
 
@@ -158,14 +174,10 @@ download because the published data use **y** as the wall-normal direction while
 torChannel uses **z**, so the Reynolds stresses must be remapped
 (`R_vv → ww`, `R_ww → vv`, `R_uv → uw`), not merely renamed.
 
-Two caveats that belong on any figure you produce:
-
-- The reference data are **closed**-channel profiles. Overlaid on an open channel
-  they agree near the wall; the difference toward the centreline is physical, not
-  an error — a free-slip top suppresses motions that cross a closed channel's
-  centreline.
-- The Re_τ = 180 open channel starts from a CaNS field in a different box, so
-  comparison against that CaNS run is **statistical, not like-for-like**.
+One caveat belongs on any figure you produce: the reference data are **closed**-channel
+profiles. Overlaid on an open channel they agree near the wall; the difference toward the
+centreline is physical, not an error — a free-slip top suppresses motions that cross a
+closed channel's centreline.
 
 **Not validated yet.** Treat these parts as tested but not validated: opposition control
 against Choi, Moin & Kim (1994), whose drag reduction is about 20–25 %; the canopy against Monti et al. (2022), with

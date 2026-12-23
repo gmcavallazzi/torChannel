@@ -3,9 +3,7 @@
 # ==============================================================================
 # Open channel: no-slip bottom wall, free-slip (symmetry) top. delta = Lz = 1.
 #
-# Seeded from an equilibrated CaNS field (CaNS_DRL/run0_theory_big,
-# no_actuation_lumley/fld_0120.bin -> Re_tau = 180.7, u_bulk = 1.0), converted
-# with scripts/cans_to_npz.py and regridded by the 'interpolate' initializer.
+# Continues the run of config.yaml.
 #
 # BOX: 4pi x 2pi. Streamwise matches MKM chan180; spanwise is wider (2pi vs
 # their 4pi/3 = 4.189, verified from their own spectra: dk_z = 1.5).
@@ -15,11 +13,6 @@
 # immaterial as long as the domain exceeds the minimal flow unit. What must
 # match is the RESOLUTION: dz+ at the wall < 0.4, dx+ < 12, dy+ < 6. At the
 # achieved Re_tau = 179.7 this grid gives 0.37, 11.76, 5.88.
-#
-# NOTE the CaNS box is 10.68 x 3.2 and this box is 4pi x 2pi, so 'interpolate'
-# stretches the seed ~18% in x and ~2x in y. Spanwise streak spacing therefore
-# arrives wrong and needs the transient below to re-equilibrate. This also means
-# comparison against the CaNS baseline is STATISTICAL, not like-for-like.
 # ------------------------------------------------------------------------------
 
 grid:
@@ -62,12 +55,12 @@ initialization:
   #
   # Restart (not interpolate): same grid, same box, so the field transfers
   # exactly -- only nu changes. Starting from fully developed turbulence 2.7%
-  # away in Re_b needs a far shorter transient than a cold start, and avoids
-  # re-running the box-stretch adjustment that the CaNS seed required.
+  # away in Re_b needs a far shorter transient than a cold start, and no
+  # adjustment to a different box.
   #
   # For a cold start from scratch, use instead:
   #   type: "interpolate"
-  #   field_file: "examples/re180_open/seed180_cans.npz"
+  #   field_file: "seeds/tor180c256_seed.npz"
   type: "parabolic"                 # ignored: field_file makes this a restart
   field_file: "results_re180_open_Reb2870/fields.npz"
   reset_time: true                  # t = 0 so t_stats below is meaningful

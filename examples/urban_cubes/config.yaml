@@ -55,8 +55,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"
-  field_file: "examples/re180_open/seed180_cans.npz"
-  source_half: stretch               # its height, delta = 1, becomes the 4h here
+  field_file: "seeds/cubes_staggered_256x256x256.npz"   # the same flow at h/64: python scripts/fetch_seeds.py cubes
 
 solver: {type: "fft", poisson: diagonal}
 

@@ -28,8 +28,7 @@ boundary_conditions:
     type: "dirichlet"   # no-slip: closed channel
 
 initialization:
-  # A developed field on the same grid. Without one, use the seed described in
-  # config.yaml. reset_time starts the clock and the statistics again.
+  # The final field of config.yaml, on the same grid: run that first. reset_time starts the clock and the statistics again.
   type: "parabolic"                 # ignored: field_file makes this a restart
   field_file: "results_re180_closed/fields_final.npz"
   reset_time: true

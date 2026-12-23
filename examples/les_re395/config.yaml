@@ -6,7 +6,8 @@
 #
 # Starts from a Re_tau = 180 closed-channel field in a box twice as long and wide:
 # squeezing it by 2 puts the streaks at their natural spacing in wall units for this
-# Re_tau. Any turbulent closed channel will do. type: vortices is not a
+# Re_tau. Any turbulent closed channel will do; this one is
+# from python scripts/fetch_seeds.py re180. type: vortices is not a
 # reliable start here: with weak noise the flow can stay laminar-like.
 #
 #   torchannel-run examples/les_re395/config.yaml --no-stats --t-max 150
@@ -41,7 +42,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"
-  field_file: "examples/re180_closed/seed_full180.npz"
+  field_file: "seeds/tor180c256_seed.npz"
 
 solver: {type: "fft"}
 

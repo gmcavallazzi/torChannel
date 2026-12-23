@@ -3,9 +3,9 @@
 # (dz+ = 0.37 at the walls). The u' peak is 2.64 here, 2.56 at 192^2 with either time
 # scheme, and 2.66 in MKM180.
 #
-# Start: a developed field of the 192^2 RK3 run (config_rk3.yaml), regridded (type
-# interpolate: a FRESH start, t = 0, U_bulk rescaled). The regrid has no x-y scales
-# below the old cutoff, so the first 30 t.u. are discarded (t_stats).
+# Start: a developed 256 x 256 x 256 field (python scripts/fetch_seeds.py re180),
+# interpolated: t = 0, U_bulk rescaled. It has no x-y scales below its own cutoff, so
+# the first 30 t.u. are discarded (t_stats).
 #
 # dt: CFL_target 0.6, up from 0.4 (dt = CFL / max(|u|/dx + |v|/dy + |w|/dz)). The
 # RK3 advective limit is sqrt(3) = 1.73 in these units; CaNS's cfl 0.95 is 1.65.
@@ -33,7 +33,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"
-  field_file: "results_re180_closed_rk3/fields_t84.7_seed384.npz"
+  field_file: "seeds/tor180c256_seed.npz"
 
 solver:
   type: "fft"

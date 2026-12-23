@@ -6,12 +6,10 @@
 # question here is whether h/64 lands on their h/64 profile, which is 0.6 u_tau
 # lower above z = 2h.
 #
-# Starts from the final h/32 field (fresh start: t = 0, velocity rescaled to
-# U_bulk) and collects statistics after only 5 h/u_tau: the h/32 field is already
-# a developed flow over the same cubes. The bulk velocity still has to relax from
-# the h/32 value (about 6.1) towards the h/64 one (about 5.65 in the paper), with
-# an e-folding time of roughly H U_b / (2 u_tau^2) = 12 h/u_tau -- check the
-# u_bulk column of the log before trusting the first part of the window.
+# Starts from a developed field of this flow on this grid (python scripts/fetch_seeds.py
+# cubes), with t = 0 and the velocity rescaled to U_bulk. The bulk velocity relaxes
+# with an e-folding time of roughly H U_b / (2 u_tau^2) = 12 h/u_tau and then wanders
+# around its mean (about 5.65 in the paper): check the u_bulk column of the log.
 #
 #   torchannel-run examples/urban_cubes/config_h64.yaml
 #   continue:  torchannel-run examples/urban_cubes/config_h64.yaml --continue --t-max 200
@@ -50,8 +48,7 @@ boundary_conditions:
 
 initialization:
   type: "interpolate"
-  field_file: "results_urban_les32/fields_final.npz"
-  source_half: lower                 # same domain: no stretching
+  field_file: "seeds/cubes_staggered_256x256x256.npz"
 
 solver: {type: "fft", poisson: diagonal}
 
