@@ -200,26 +200,37 @@ data. `tests/diagnostics/` holds standalone scripts that pytest does not collect
 
 ## Performance notes
 
-Milliseconds per step on one NVIDIA GB10, closed channel at Re_τ = 180, 192 × 192 × 256
-(9.4 million points), without output or statistics:
+Milliseconds per `RK3` step on one NVIDIA GeForce RTX 3080 (10 GB), next to
+[CaNS](https://github.com/CaNS-World/CaNS), a Fortran and OpenACC solver with the same
+discretisation. Closed channel, same grid, time step and scheme, without output or
+statistics:
 
-| scheme | `float64` | `mixed` | `float32` |
-|---|---:|---:|---:|
-| `AB2` | 48 | 30 | 18 |
-| `RK3` | 143 | 89 | 52 |
+| Re_τ | grid | points | torChannel `float64` | CaNS `float64` | torChannel `float32` | CaNS `float32` | torChannel `mixed` |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 180 | 192 × 192 × 256 | 9.4 M | **46.7** | 70.2 | **19.5** | 21.1 | 28.7 |
+| 395 | 384 × 256 × 200 | 19.7 M | **101.5** | 138.6 | **44.5** | 47.6 | 67.8 |
+| 180 | 384 × 384 × 256 | 37.7 M | **192.1** | 276.3 | **84.7** | 92.9 | 125.4 |
+| 180 | 512 × 512 × 256 | 67.1 M | – | – | **153.1** | 170.6 | 214.4 |
 
-To measure another GPU:
+torChannel is 1.36 to 1.50 times faster in `float64` and 1.07 to 1.11 times in `float32`.
+At Re_τ = 180, after 100 steps from the same field, the velocities of the two codes differ
+by less than 7 × 10⁻⁶ rms. The largest grid does not fit in 10 GB in `float64`; CaNS has no `mixed`
+precision. This is one GPU model, on which `float64` arithmetic is slow: the ratios may
+differ on others. Conditions, raw data and how to repeat it are in
+[`benchmarks/cans_rtx3080/`](benchmarks/cans_rtx3080/).
+
+To measure your GPU:
 
 ```bash
-python scripts/speedtest.py                               # shows what fits in its memory, and asks
-python scripts/speedtest.py re180 --scheme AB2 RK3 --precision float64 mixed float32   # the table above
+python scripts/speedtest.py                        # shows what fits in its memory, and asks
+python scripts/speedtest.py re180 --scheme RK3 --precision float64 float32 mixed     # first row
 ```
 
 It downloads the start fields, times steps of four real cases (9 to 157 million points)
 and adds the results to `speedtest.jsonl`. `--stages` adds the time of each part of a step.
 
-An `RK3` step has three substeps, each with its own pressure solve, and allows a larger
-time step than `AB2`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
+An `RK3` step has three substeps, each with its own pressure solve: it costs about three
+times an `AB2` step and allows a larger time step. [`scripts/bench/`](scripts/bench/) measures the cost against grid
 size and precision for channel DNS, channel LES and urban LES.
 
 `compute.precision` selects the working precision. `float64` is the default and

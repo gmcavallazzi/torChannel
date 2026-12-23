@@ -1,0 +1,850 @@
+{
+ "description": "CaNS vs torChannel, cost of one RK3 step, one NVIDIA GeForce RTX 3080, closed channel Re_tau=180, 192x192x256",
+ "date": "2026-12-23",
+ "conditions": {
+  "grid": [
+   192,
+   192,
+   256
+  ],
+  "domain": [
+   12.566370614359172,
+   6.283185307179586,
+   2.0
+  ],
+  "nu": "1/2792.8",
+  "z_stretching": "tanh, torChannel gamma=1.6 = CaNS gtype=1 gr=3.2; max face difference 2.2e-16",
+  "time_scheme": "low-storage RK3, Crank-Nicolson z diffusion (is_impdiff_1d), 3 pressure solves per step",
+  "fixed_dt": 0.005947767726429623,
+  "forcing": "constant bulk velocity 1",
+  "divergence_checks_during_timing": "none in either code",
+  "cfl_or_dt_updates": "none in either code",
+  "statistics_and_output": "none in either code (CaNS final checkpoint falls in the last step, which is excluded)",
+  "cans_steps": "300 run, first 20 and last dropped, median",
+  "torchannel_steps": "median of 5 blocks, after warm-up"
+ },
+ "torchannel_rk3": [
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 690.3594487303886,
+   "date": "2026-12-23 16:25",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "peak_loading_gb": 1.711344128,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 320,
+   "ms_per_step": 46.73309784374169,
+   "spread_percent": 0.6267553425959089,
+   "ns_per_point": 4.9520172377418605,
+   "first_step_s": 7.489827516999867,
+   "peak_memory_gb": 1.119932928,
+   "fused": true,
+   "clock_mhz": "1965",
+   "power_w": "251.70"
+  },
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 690.3594487303886,
+   "date": "2026-12-23 16:25",
+   "case": "re180",
+   "precision": "mixed",
+   "scheme": "RK3",
+   "peak_loading_gb": 1.039926784,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767805991468,
+   "steps": 515,
+   "ms_per_step": 28.735412398065503,
+   "spread_percent": 0.2999357907492494,
+   "ns_per_point": 3.0449138639307556,
+   "first_step_s": 13.365631136000047,
+   "peak_memory_gb": 0.771522048,
+   "fused": true,
+   "clock_mhz": "1965",
+   "power_w": "260.82"
+  },
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 690.3594487303886,
+   "date": "2026-12-23 16:25",
+   "case": "re180",
+   "precision": "float32",
+   "scheme": "RK3",
+   "peak_loading_gb": 1.039927808,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767805991468,
+   "steps": 765,
+   "ms_per_step": 19.512176163397527,
+   "spread_percent": 0.15189958715936638,
+   "ns_per_point": 2.0675845849140515,
+   "first_step_s": 0.15690542199990887,
+   "peak_memory_gb": 0.733973504,
+   "fused": true,
+   "clock_mhz": "1935",
+   "power_w": "308.82"
+  }
+ ],
+ "cans_rk3": [
+  {
+   "code": "CaNS",
+   "run": "bench_x",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 70.204,
+   "ns_per_point": 7.439,
+   "p5_ms": 69.989,
+   "p95_ms": 70.59,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": 1931,
+   "clock_mhz": 1905,
+   "power_w": 280.44
+  },
+  {
+   "code": "CaNS",
+   "run": "bench_x_repeat",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 70.177,
+   "ns_per_point": 7.436,
+   "p5_ms": 70.04,
+   "p95_ms": 70.368,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": 1932,
+   "clock_mhz": 1905,
+   "power_w": 288.3
+  },
+  {
+   "code": "CaNS",
+   "run": "bench_y",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 70.446,
+   "ns_per_point": 7.465,
+   "p5_ms": 69.94,
+   "p95_ms": 71.563,
+   "gpu_index": 0,
+   "pencil_axis": "y",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": 1931,
+   "clock_mhz": 1890,
+   "power_w": 290.62
+  },
+  {
+   "code": "CaNS",
+   "run": "bench_z",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 72.735,
+   "ns_per_point": 7.707,
+   "p5_ms": 71.916,
+   "p95_ms": 73.317,
+   "gpu_index": 0,
+   "pencil_axis": "z",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": 1931,
+   "clock_mhz": 1890,
+   "power_w": 284.78
+  },
+  {
+   "code": "CaNS",
+   "run": "bench_x_check",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 69.858,
+   "ns_per_point": 7.402,
+   "p5_ms": 69.563,
+   "p95_ms": 70.442,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": 50,
+   "gpu_memory_used_mib_nvidia_smi": 1543,
+   "clock_mhz": 1920,
+   "power_w": 270.58
+  },
+  {
+   "code": "CaNS",
+   "run": "dp_gpu1",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 70.92,
+   "ns_per_point": 7.515,
+   "p5_ms": 69.501,
+   "p95_ms": 72.857,
+   "gpu_index": 1,
+   "pencil_axis": "x",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": null,
+   "clock_mhz": null,
+   "power_w": null
+  },
+  {
+   "code": "CaNS",
+   "run": "sp_1",
+   "case": "re180",
+   "precision": "float32",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 21.129,
+   "ns_per_point": 2.239,
+   "p5_ms": 21.089,
+   "p95_ms": 21.167,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": null,
+   "clock_mhz": null,
+   "power_w": null
+  },
+  {
+   "code": "CaNS",
+   "run": "sp_2",
+   "case": "re180",
+   "precision": "float32",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 21.124,
+   "ns_per_point": 2.238,
+   "p5_ms": 21.091,
+   "p95_ms": 21.173,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": null,
+   "gpu_memory_used_mib_nvidia_smi": null,
+   "clock_mhz": null,
+   "power_w": null
+  },
+  {
+   "code": "CaNS",
+   "run": "sp_check",
+   "case": "re180",
+   "precision": "float32",
+   "scheme": "RK3",
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 279,
+   "ms_per_step": 21.146,
+   "ns_per_point": 2.241,
+   "p5_ms": 21.104,
+   "p95_ms": 21.225,
+   "gpu_index": 0,
+   "pencil_axis": "x",
+   "divergence_check_every": 50,
+   "gpu_memory_used_mib_nvidia_smi": null,
+   "clock_mhz": null,
+   "power_w": null
+  }
+ ],
+ "cans_without_per_step_gpu_sync_ms": {
+  "float64": 69.62,
+  "float32": 21.21
+ },
+ "ratios": {
+  "float64_cans_over_torchannel": 1.502,
+  "float32_cans_over_torchannel": 1.083
+ },
+ "solution_check": {
+  "what": "256^3, 100 RK3 steps from the same seed, rms difference of u, v, w",
+  "CaNS_float64_vs_torchannel_float64": [
+   3.84e-06,
+   4.09e-06,
+   6.68e-06
+  ],
+  "CaNS_float64_vs_torchannel_mixed": [
+   5.37e-06,
+   4.07e-06,
+   6.66e-06
+  ],
+  "CaNS_float64_vs_torchannel_float32": [
+   5.37e-06,
+   4.07e-06,
+   6.66e-06
+  ],
+  "CaNS_float32_vs_torchannel_float32": [
+   6.32e-06,
+   4.08e-06,
+   6.66e-06
+  ],
+  "CaNS_float64_vs_CaNS_float32": [
+   2.83e-06,
+   2.82e-07,
+   2.08e-07
+  ],
+  "torchannel_float64_vs_float32": [
+   3.71e-06,
+   3.62e-07,
+   2.65e-07
+  ]
+ },
+ "notes": [
+  "all torChannel rows and the CaNS reference rows were run on GPU 0",
+  "torChannel mixed solves the pressure in float64 and has no CaNS equivalent"
+ ],
+ "versions": {
+  "cans": "494a241",
+  "torchannel": "f40ae5c",
+  "nvhpc": "26.11",
+  "cuda": "13.4",
+  "driver": "580.196.07",
+  "cans_flags": "-acc -cuda -gpu=ccall-major -O3 -fast"
+ },
+ "heavier_cases": {
+  "re180_384x384x256": {
+   "parameters": {
+    "seed": "tor180c256_seed.npz",
+    "ng": [
+     384,
+     384,
+     256
+    ],
+    "l": [
+     12.566370614359172,
+     6.283185307179586,
+     2.0
+    ],
+    "Re": 2792.8,
+    "Re_tau": 180.0,
+    "gamma": 1.6
+   },
+   "results": [
+    {
+     "code": "CaNS",
+     "case": "re180_384x384x256",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      384,
+      256
+     ],
+     "dt": 0.004659491199998862,
+     "steps": 49,
+     "ms_per_step": 92.871375,
+     "ns_per_point": 2.460251251856486,
+     "p5_ms": 92.78435999999999,
+     "p95_ms": 92.94925599999999,
+     "memory_used_mib_nvidia_smi": 3021.0,
+     "clock_mhz": 1890.0,
+     "power_w": 317.65,
+     "max_divergence": 5.8732712e-06,
+     "body_force_after_check": 0.00393996481,
+     "max_zface_difference": 1.6371165467710114e-07,
+     "rms_difference_after_nstep": {
+      "u": {
+       "vs_torchannel": 4.5205391273088955e-06,
+       "change_from_start": 0.07565677102094752
+      },
+      "v": {
+       "vs_torchannel": 2.6076620810803335e-06,
+       "change_from_start": 0.06119624213410966
+      },
+      "w": {
+       "vs_torchannel": 4.51587381011313e-06,
+       "change_from_start": 0.04829003868772795
+      }
+     },
+     "nstep": 70
+    },
+    {
+     "code": "CaNS",
+     "case": "re180_384x384x256",
+     "precision": "float64",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      384,
+      256
+     ],
+     "dt": 0.004659491199998862,
+     "steps": 49,
+     "ms_per_step": 276.2557949999973,
+     "ns_per_point": 7.31827934583021,
+     "p5_ms": 275.05877100000123,
+     "p95_ms": 276.7142540000016,
+     "memory_used_mib_nvidia_smi": 4823.0,
+     "clock_mhz": 1905.0,
+     "power_w": 286.24,
+     "max_divergence": 1.0975048691131635e-14,
+     "body_force_after_check": 0.00393500308415413,
+     "max_zface_difference": 2.220446049250313e-16,
+     "rms_difference_after_nstep": {
+      "u": {
+       "vs_torchannel": 2.1259093038583068e-06,
+       "change_from_start": 0.07565676182654808
+      },
+      "v": {
+       "vs_torchannel": 2.604358300567721e-06,
+       "change_from_start": 0.06119624419735506
+      },
+      "w": {
+       "vs_torchannel": 4.520181435572777e-06,
+       "change_from_start": 0.0482900469875187
+      }
+     },
+     "nstep": 70
+    },
+    {
+     "code": "torChannel",
+     "case": "re180_384x384x256",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      384,
+      256
+     ],
+     "dt": 0.004659491199998862,
+     "steps": 175,
+     "ms_per_step": 84.68032845713813,
+     "ns_per_point": 2.2432626209560538,
+     "spread_percent": 0.06079684900028438,
+     "peak_memory_gb": 2.905441792,
+     "body_force_after_check": 0.003941296466366928,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1965",
+     "power_w": "294.41"
+    },
+    {
+     "code": "torChannel",
+     "case": "re180_384x384x256",
+     "precision": "float64",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      384,
+      256
+     ],
+     "dt": 0.004659491199998862,
+     "steps": 75,
+     "ms_per_step": 192.11870033335194,
+     "ns_per_point": 5.089407505812961,
+     "spread_percent": 0.3095573373929406,
+     "peak_memory_gb": 4.438196224,
+     "body_force_after_check": 0.003934931340427489,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1920",
+     "power_w": "281.78"
+    },
+    {
+     "code": "torChannel",
+     "case": "re180_384x384x256",
+     "precision": "mixed",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      384,
+      256
+     ],
+     "dt": 0.004659491199998862,
+     "steps": 115,
+     "ms_per_step": 125.35916826084798,
+     "ns_per_point": 3.320883863789452,
+     "spread_percent": 0.17616782626122549,
+     "peak_memory_gb": 3.056436736,
+     "body_force_after_check": 0.0039405974377505265,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1890",
+     "power_w": "287.81"
+    }
+   ],
+   "cans_over_torchannel": {
+    "float64": 1.438,
+    "float32": 1.097
+   }
+  },
+  "re180_512x512x256": {
+   "parameters": {
+    "seed": "tor180c256_seed.npz",
+    "ng": [
+     512,
+     512,
+     256
+    ],
+    "l": [
+     12.566370614359172,
+     6.283185307179586,
+     2.0
+    ],
+    "Re": 2792.8,
+    "Re_tau": 180.0,
+    "gamma": 1.6
+   },
+   "results": [
+    {
+     "code": "CaNS",
+     "case": "re180_512x512x256",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      512,
+      512,
+      256
+     ],
+     "dt": 0.003972140588053909,
+     "steps": 49,
+     "ms_per_step": 170.6434,
+     "ns_per_point": 2.542784810066223,
+     "p5_ms": 170.5326,
+     "p95_ms": 171.48260000000002,
+     "memory_used_mib_nvidia_smi": 4331.0,
+     "clock_mhz": 1860.0,
+     "power_w": 311.52,
+     "max_divergence": 7.1706936e-06,
+     "body_force_after_check": 0.00393148651,
+     "max_zface_difference": 1.6371165467710114e-07,
+     "rms_difference_after_nstep": {
+      "u": {
+       "vs_torchannel": 5.030234429851959e-06,
+       "change_from_start": 0.06900720066119818
+      },
+      "v": {
+       "vs_torchannel": 2.2787785495032287e-06,
+       "change_from_start": 0.05755680137268619
+      },
+      "w": {
+       "vs_torchannel": 3.989919389225519e-06,
+       "change_from_start": 0.04609166013178529
+      }
+     },
+     "nstep": 70
+    },
+    {
+     "code": "torChannel",
+     "case": "re180_512x512x256",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      512,
+      512,
+      256
+     ],
+     "dt": 0.003972140588053909,
+     "steps": 95,
+     "ms_per_step": 153.0815821579381,
+     "ns_per_point": 2.281093331544669,
+     "spread_percent": 0.023537982364466546,
+     "peak_memory_gb": 5.15864064,
+     "body_force_after_check": 0.003946117784356363,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1875",
+     "power_w": "310.43"
+    },
+    {
+     "code": "torChannel",
+     "case": "re180_512x512x256",
+     "precision": "mixed",
+     "scheme": "RK3",
+     "grid": [
+      512,
+      512,
+      256
+     ],
+     "dt": 0.003972140588053909,
+     "steps": 70,
+     "ms_per_step": 214.39251899995983,
+     "ns_per_point": 3.1946974843734477,
+     "spread_percent": 0.34865775463656573,
+     "peak_memory_gb": 5.427076096,
+     "body_force_after_check": 0.003946027517502992,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1890",
+     "power_w": "288.67"
+    }
+   ],
+   "cans_over_torchannel": {
+    "float32": 1.115
+   }
+  },
+  "re395_384x256x200": {
+   "parameters": {
+    "seed": "re395full_seed_384x256x200_g26.npz",
+    "ng": [
+     384,
+     256,
+     200
+    ],
+    "l": [
+     7.7772,
+     3.2405,
+     2.0
+    ],
+    "Re": 6881.75,
+    "Re_tau": 395.0,
+    "gamma": 2.6
+   },
+   "results": [
+    {
+     "code": "CaNS",
+     "case": "re395_384x256x200",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      256,
+      200
+     ],
+     "dt": 0.0029135914457900976,
+     "steps": 49,
+     "ms_per_step": 47.606673,
+     "ns_per_point": 2.421400604248047,
+     "p5_ms": 47.555870999999996,
+     "p95_ms": 47.671825,
+     "memory_used_mib_nvidia_smi": 1589.0,
+     "clock_mhz": 1845.0,
+     "power_w": 319.19,
+     "max_divergence": 9.8404735e-06,
+     "body_force_after_check": 0.00321181933,
+     "max_zface_difference": 1.9175286580797035e-07,
+     "rms_difference_after_nstep": {
+      "u": {
+       "vs_torchannel": 1.515810175244631e-05,
+       "change_from_start": 0.07337788542881224
+      },
+      "v": {
+       "vs_torchannel": 1.7041076088008183e-05,
+       "change_from_start": 0.0641458408939925
+      },
+      "w": {
+       "vs_torchannel": 3.020526346749315e-05,
+       "change_from_start": 0.04974080761504551
+      }
+     },
+     "nstep": 70
+    },
+    {
+     "code": "CaNS",
+     "case": "re395_384x256x200",
+     "precision": "float64",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      256,
+      200
+     ],
+     "dt": 0.0029135914457900976,
+     "steps": 49,
+     "ms_per_step": 138.5757939999994,
+     "ns_per_point": 7.048329366048147,
+     "p5_ms": 138.44734999999991,
+     "p95_ms": 138.6344840000007,
+     "memory_used_mib_nvidia_smi": 2723.0,
+     "clock_mhz": 1920.0,
+     "power_w": 284.69,
+     "max_divergence": 1.9724457233662704e-14,
+     "body_force_after_check": 0.0031946771557626813,
+     "max_zface_difference": 1.4682160665024924e-07,
+     "rms_difference_after_nstep": {
+      "u": {
+       "vs_torchannel": 1.4025141663960733e-05,
+       "change_from_start": 0.07337782534604614
+      },
+      "v": {
+       "vs_torchannel": 1.7065376134375616e-05,
+       "change_from_start": 0.06414581852736052
+      },
+      "w": {
+       "vs_torchannel": 3.024001831767885e-05,
+       "change_from_start": 0.049740800748178014
+      }
+     },
+     "nstep": 70
+    },
+    {
+     "code": "torChannel",
+     "case": "re395_384x256x200",
+     "precision": "float32",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      256,
+      200
+     ],
+     "dt": 0.0029135914457900976,
+     "steps": 335,
+     "ms_per_step": 44.47459907463672,
+     "ns_per_point": 2.262095086397131,
+     "spread_percent": 0.03678658584438578,
+     "peak_memory_gb": 1.519028736,
+     "body_force_after_check": 0.00321972071844642,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1890",
+     "power_w": "317.43"
+    },
+    {
+     "code": "torChannel",
+     "case": "re395_384x256x200",
+     "precision": "float64",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      256,
+      200
+     ],
+     "dt": 0.0029135914457900976,
+     "steps": 145,
+     "ms_per_step": 101.54632189657823,
+     "ns_per_point": 5.164913019642041,
+     "spread_percent": 0.2949231593294327,
+     "peak_memory_gb": 2.322734592,
+     "body_force_after_check": 0.0031946493467967293,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1935",
+     "power_w": "272.58"
+    },
+    {
+     "code": "torChannel",
+     "case": "re395_384x256x200",
+     "precision": "mixed",
+     "scheme": "RK3",
+     "grid": [
+      384,
+      256,
+      200
+     ],
+     "dt": 0.0029135914457900976,
+     "steps": 220,
+     "ms_per_step": 67.81355552272379,
+     "ns_per_point": 3.449175797664581,
+     "spread_percent": 0.34187067364158813,
+     "peak_memory_gb": 1.597057536,
+     "body_force_after_check": 0.00322000170465492,
+     "finite": true,
+     "fused": true,
+     "clock_mhz": "1890",
+     "power_w": "294.33"
+    }
+   ],
+   "cans_over_torchannel": {
+    "float64": 1.365,
+    "float32": 1.07
+   }
+  }
+ },
+ "cans_flag_study_192x192x256_ms": {
+  "note": "screen on GPU 1 (display attached, noisier); base and all repeated on GPU 0 with 200 steps",
+  "gpu1_float64": {
+   "base": 71.34,
+   "LOOP_UNSWITCHING": 70.64,
+   "FFLAGS_OPT_MAX": 71.26,
+   "cc86": 70.02,
+   "fastmath": 70.3,
+   "all": 69.89
+  },
+  "gpu1_float32": {
+   "base": 21.19,
+   "base_repeat": 21.29,
+   "LOOP_UNSWITCHING": 21.17,
+   "FFLAGS_OPT_MAX": 21.19,
+   "cc86": 21.22,
+   "fastmath": 21.31,
+   "all": 21.25
+  },
+  "gpu0_float64": {
+   "base": 69.62,
+   "all": 69.43
+  },
+  "gpu0_float32": {
+   "base": 21.19,
+   "all": 21.19
+  }
+ }
+}
