@@ -3,13 +3,12 @@
 # Their H is the whole depth, canopy included (Table 1: L_y/H = 1; l = 0.25 H), so
 # Lz = 1 and h = 0.25. The other configs here have Lz = 1.25: a deeper flow.
 #
-#   sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
+#   torchannel-run examples/canopy_monti/config_paper.yaml
 #   python scripts/check_stationarity.py results_canopy_paper_nz230 --t-stats 10
 #   python scripts/compare_monti.py results_canopy_paper_nz230
 #
 # If the force still drifts after t = 10, go on and start the averages again:
-#   RUN_ARGS="--continue --reset-stats --t-max 75" sbatch slurm/canopy_monti_gb10.sh \
-#       examples/canopy_monti/config_paper.yaml
+#   torchannel-run examples/canopy_monti/config_paper.yaml --continue --reset-stats --t-max 75
 # Without --reset-stats the same adds samples.
 
 grid:                       # dx+ = dy+ = 12.63 as in the paper (576 x 432, d = 2.2 dx)
@@ -45,7 +44,7 @@ initialization:             # the 300-point run at t = 16.8 (step 108000), same 
   field_file: results_canopy_paper/fields.npz
 
 time:
-  scheme: IMEX
+  scheme: "AB2"
   dt: 0.0001
   n_steps: 2000000000
   t_max: 50.0

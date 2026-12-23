@@ -102,7 +102,7 @@ is `config_paper.yaml`, with `Lz = 1`. The other three configs have `Lz = 1.25`
 comparable with the paper.
 
 ```
-sbatch slurm/canopy_monti_gb10.sh examples/canopy_monti/config_paper.yaml
+torchannel-run examples/canopy_monti/config_paper.yaml
 python scripts/check_stationarity.py results_canopy_paper_nz230 --t-stats 25
 python scripts/compare_monti.py results_canopy_paper_nz230
 ```

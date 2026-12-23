@@ -3,8 +3,8 @@
 **GPU-accelerated DNS and LES of turbulent channel flow, written in PyTorch.**
 
 torChannel solves the incompressible Navier–Stokes equations on a staggered grid
-with a second-order finite-volume discretisation, an IMEX time integrator, and an
-FFT-based pressure projection. It runs on a single GPU and is written entirely in
+with a second-order finite-volume discretisation, AB2 or RK3 time stepping with implicit
+wall-normal diffusion, and an FFT-based pressure projection. It runs on a single GPU and is written entirely in
 Python — every field is a `torch.Tensor` and every operator is a tensor op, so the
 solver can be read, modified, and driven from a Python loop rather than only run as
 a batch job.
@@ -71,7 +71,7 @@ python plot_statistics.py results_re180_open/turbulence_stats_state.npz \
 
 # Fields, timeseries, snapshots. --config gives nu and delta, hence Re_tau
 python post_process.py results_re180_open/fields.npz --config examples/re180_open/config.yaml
-python scripts/plot_timeseries.py slurm-re180-open-319.out
+python scripts/plot_timeseries.py run.log          # the solver's saved stdout
 python scripts/plot_snapshot.py results_re180_open/fields.npz
 ```
 
@@ -94,7 +94,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Geometry | Plane channel, optionally with grid-aligned solid obstacles (cubes, boxes, height maps). Periodic in x and y; walls in z |
 | Turbulence | DNS by default; wall-resolved LES with WALE, Vreman or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
-| Time integration | `IMEX` (AB2 on advection + xy-diffusion, implicit z-diffusion) for production; `FE` for testing |
+| Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time; `FE` for testing. Obstacles, canopy and control need `AB2` |
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
 | Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
 | Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |
@@ -116,7 +116,23 @@ decomposition, which is the hard ceiling on problem size.
 
 ## Validation
 
-The bundled Re_τ = 180 open-channel case is the reference configuration.
+Closed channel at the bulk Reynolds number of Moser, Kim & Mansour (1999), 4π × 2π × 2,
+256 points in z, `RK3`:
+
+| | 192 × 192 | 384 × 384 | MKM |
+|---|---:|---:|---:|
+| Δx⁺, Δy⁺ | 11.8, 5.9 | 5.8, 2.9 | |
+| Re_τ | 180.0 | 177.0 | 178.1 |
+| U_c⁺ | 18.10 | 18.48 | 18.30 |
+| u′⁺ peak | 2.563 | 2.642 | 2.660 |
+| v′⁺ peak | 1.070 | 1.082 | 1.087 |
+| w′⁺ peak | 0.833 | 0.829 | 0.836 |
+| −⟨u′w′⟩⁺ peak | 0.724 | 0.720 | 0.723 |
+
+`AB2` gives the same profiles at 192 × 192 (u′⁺ peak 2.570): the low u′ there comes from the
+x-y resolution, not the time scheme. The configurations are in
+[`examples/re180_closed/`](examples/re180_closed/).
+
 `plot_statistics.py --reference` overlays published DNS directly:
 
 | dataset | flag | Re_τ |
@@ -156,31 +172,25 @@ PYTORCH_JIT=0 pytest -m "not gpu"     # what CI runs on every push, about a minu
 PYTORCH_JIT=0 pytest                  # adds the GPU tests
 ```
 
-They cover the grids, the tridiagonal solvers, momentum conservation, divergence-free
+They cover the grids, the tridiagonal solvers, the order of the time schemes, momentum conservation, divergence-free
 projection, LES, obstacles, restarts, the canopy in every precision, and the reference
-data. `tests/diagnostics/` holds older standalone scripts that pytest does not collect.
+data. `tests/diagnostics/` holds standalone scripts that pytest does not collect.
 
 ---
 
 ## Performance notes
 
-Milliseconds per step on one NVIDIA GB10:
+Milliseconds per step on one NVIDIA GB10, closed channel at Re_τ = 180, 192 × 192 × 256
+(9.4 million points), without output or statistics:
 
-| case | precision | 256³ | 384³ | 512³ |
-|---|---|---:|---:|---:|
-| Channel DNS | `float64` | 249 | 865 | 1961 |
-| | `mixed` | 119 | 408 | 948 |
-| | `float32` | 102 | 317 | 747 |
-| Channel LES | `float64` | 459 | 1538 | 3634 |
-| | `mixed` | 141 | 483 | 1126 |
-| | `float32` | 124 | 390 | 922 |
-| Urban LES | `float64` | 577 | 2105 | 5449 |
-| | `mixed` | 140 | 491 | 1139 |
-| | `float32` | 138 | 487 | 1140 |
+| scheme | `float64` | `mixed` |
+|---|---:|---:|
+| `AB2` | 53 | 35 |
+| `RK3` | 156 | 102 |
 
-The canopy case, 576×432×300 in `float64` with 829 440 markers, takes 1.2 s per step.
-[`scripts/bench/`](scripts/bench/) reproduces the table, and
-[`docs/PROFILING_GB10.md`](docs/PROFILING_GB10.md) shows where the time goes.
+An `RK3` step has three substeps, each with its own pressure solve, and allows a larger
+time step than `AB2`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
+size and precision for channel DNS, channel LES and urban LES.
 
 `compute.precision` selects the working precision. `float64` is the default and
 the reference path; `mixed` keeps the pressure solve in float64 (its z-operator
@@ -188,14 +198,12 @@ is ill-conditioned at the largest scales) while running the fields and momentum
 kernels in float32; `float32` runs everything reduced. Statistics accumulators,
 grid metrics and the bulk-velocity controller stay float64 in every mode.
 
-Reduced precision halves memory, so roughly 1.26× the linear resolution fits on
-the same card. For DNS expect about a 2× speedup: the kernels are limited by memory
-bandwidth, so halving the bytes is what you collect. LES does more arithmetic per
-point, so it gains 3 to 5×.
+Reduced precision halves the memory of the fields, so roughly 1.26× the linear resolution
+fits on the same card.
 
 ### GPU notes (GB10 / sm_121)
 
-The GB10 cannot NVRTC-compile the legacy TorchScript fuser, so runs there need
+The GB10 cannot compile TorchScript's fused kernels, so runs there need
 `PYTORCH_JIT=0` (the `@torch.jit.script` decorators become passthroughs, as they also
 do from PyTorch 2.16, which removed TorchScript compilation). Two
 opt-in speed layers replace it:
@@ -219,11 +227,11 @@ A CUDA-capability warning at startup on this card is expected and harmless.
 YAML. See [`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md) for the full reference and
 `examples/` for working files. Three things that reliably catch people out:
 
-- **Statistics are enabled by `statistics.n_stats > 0`.** Some older configs carry
-  an `enabled:` key; the code ignores it.
+- **Statistics are enabled by `statistics.n_stats > 0`.** An `enabled:` key there is
+  ignored.
 - **On an open channel, use `statistics.spectra_z`** (a list of physical heights),
-  not `z_plus_target`. The latter is a legacy two-wall path that assumes
-  δ = L_z/2 and pairs a near-wall plane with one at the opposite wall.
+  not `z_plus_target`. The latter assumes two walls and
+  δ = L_z/2, and pairs a near-wall plane with one at the opposite wall.
 - **`initialization.type: interpolate` is not a restart.** It regrids a field from
   a different grid or domain, resets time to zero, and rescales to `U_bulk`. A
   restart is `field_file` with `reset_time: false`.
@@ -251,11 +259,6 @@ The results folder is preserved, `timeseries.npz` is appended, and statistics
 continue from the accumulated running sums. A run that blows up exits with status 1, so
 a job script can stop there.
 
-### SLURM
-
-The scripts in `slurm/` read the interpreter and data paths from `slurm/local.env`,
-which is not tracked: copy `slurm/local.env.example` and edit it.
-
 ---
 
 ## Repository layout
@@ -265,6 +268,7 @@ torchannel/          the package
   solver.py            ChannelFlow: time loop, restart, adaptive dt, forcing
   timeseries.py        scalar history of a run
   operators.py         advection, diffusion, implicit z-diffusion, fused kernels
+  stencils.py          fused Triton kernels: momentum, divergence, projection
   tridiag.py           batched tridiagonal solvers (Triton on CUDA)
   projection_fft.py    FFT + Thomas Poisson solver
   turbstats.py         running-sum turbulence statistics
@@ -275,9 +279,8 @@ torchannel/          the package
   utils.py             grids, divergence, field I/O
   data/reference/      digitised reference DNS profiles
 examples/            runnable cases
-tests/               pytest suite; diagnostics/ holds older standalone scripts
+tests/               pytest suite; diagnostics/ holds standalone scripts
 scripts/             converters, grid tools, plotting, benchmarks
-slurm/               job scripts
 docs/                configuration, numerical methods, canopy, LES and obstacles
 ```
 

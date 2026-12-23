@@ -83,7 +83,7 @@ time:
   dt_update_interval: 10
   dt_max: 0.015
   dt_min: 0.0001
-  scheme: "IMEX"
+  scheme: "AB2"
 
 compute:
   device: "auto"

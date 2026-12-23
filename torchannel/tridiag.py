@@ -264,8 +264,8 @@ if _HAVE_TRITON:
     @triton.jit
     def _sweep_kernel(x_ptr, NCOL, N1, NQ, s0, s1, sq, sz,
                       lo_ptr, ip_ptr, up_ptr, f0, f1,
-                      cm_ptr, c0_ptr, cp_ptr, N,
-                      STENCIL: tl.constexpr, BC: tl.constexpr):
+                      cm_ptr, c0_ptr, cp_ptr, add_ptr, N,
+                      STENCIL: tl.constexpr, ADD: tl.constexpr, BC: tl.constexpr):
         # columns (i, j, q): q = real/imaginary part of a complex column
         col = tl.program_id(0).to(tl.int64) * BC + tl.arange(0, BC)
         cmask = col < NCOL
@@ -274,6 +274,7 @@ if _HAVE_TRITON:
         i = ij // N1
         j = ij - i * N1
         xb = x_ptr + i * s0 + j * s1 + q * sq            # row 0 of each column
+        ab = add_ptr + i * s0 + j * s1 + q * sq          # same strides as x (checked)
         fb = i * f0 + j * f1                             # its factors (0: shared)
         k4 = tl.arange(0, 4)
         ct = ip_ptr.dtype.element_ty             # arithmetic in the factors' dtype
@@ -315,6 +316,11 @@ if _HAVE_TRITON:
                     + tl.load(c0_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0) * x3
                     + tl.load(cp_ptr + z0 + 3, mask=z0 + 3 < N, other=0.0) * nxt,
                     x3)
+            if ADD:
+                # d_k += add_k: an explicit increment that the stencil must not see
+                a0, a1, a2, a3 = _split4(tl.load(ab[:, None] + k[None, :] * sz,
+                                                 mask=m, other=0.0).to(ct), BC)
+                x0, x1, x2, x3 = x0 + a0, x1 + a1, x2 + a2, x3 + a3
             y0 = (x0 - l0 * y) * i0
             y1 = (x1 - l1 * y0) * i1
             y2 = (x2 - l2 * y1) * i2
@@ -359,7 +365,7 @@ def sweep_factors(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor):
 
 
 def sweep_(x: torch.Tensor, a: torch.Tensor, ip: torch.Tensor, up: torch.Tensor,
-           stencil=None) -> torch.Tensor:
+           stencil=None, add=None) -> torch.Tensor:
     """Solve tridiagonal systems along the last axis of x, in place.
 
     x: (n0, n1, L), real or complex, any strides. a: (N,) lower diagonal, shared by
@@ -369,9 +375,15 @@ def sweep_(x: torch.Tensor, a: torch.Tensor, ip: torch.Tensor, up: torch.Tensor,
     stencil (cm, c0, cp), each (N,): L = N + 2, rows 1..N are replaced by the
     solution for d_k = cm_k x_{k-1} + c0_k x_k + cp_k x_{k+1}; rows 0 and N+1 are
     boundary values, read only.
+    add (with a stencil only, real x): an array of x's shape and strides whose rows
+    1..N are added to d_k after the stencil -- the explicit increment of a
+    Crank-Nicolson step, which must not pass through the explicit half of the operator.
     """
     N = a.shape[0]
     inner = x[..., 1:N + 1] if stencil is not None else x
+    if add is not None:
+        assert stencil is not None and not x.is_complex(), "add needs a stencil and real x"
+        assert add.shape == x.shape and add.stride() == x.stride(), "add must match x's layout"
     if use_thomas(x):
         if x.is_complex():
             xr = torch.view_as_real(inner)               # (n0, n1, N, 2)
@@ -382,16 +394,19 @@ def sweep_(x: torch.Tensor, a: torch.Tensor, ip: torch.Tensor, up: torch.Tensor,
         shared = ip.dim() == 1
         f0, f1 = (0, 0) if shared else (ip.stride(0), ip.stride(1))
         cm, c0, cp = stencil if stencil is not None else (a, a, a)   # unused without
+        add_inner = add[..., 1:N + 1] if add is not None else xr     # unused without
         ncol = n0 * n1 * nq
         if _launch(_sweep_kernel, (triton.cdiv(ncol, _SWEEP_BC),),
                    xr, ncol, n1, nq, xr.stride(0), xr.stride(1), sq, sz,
-                   a, ip, up, f0, f1, cm, c0, cp, N,
-                   STENCIL=stencil is not None, BC=_SWEEP_BC):
+                   a, ip, up, f0, f1, cm, c0, cp, add_inner, N,
+                   STENCIL=stencil is not None, ADD=add is not None, BC=_SWEEP_BC):
             return x
     # reference, any device
     if stencil is not None:
         cm, c0, cp = stencil
         d = cm * x[..., 0:N] + c0 * x[..., 1:N + 1] + cp * x[..., 2:N + 2]
+        if add is not None:
+            d = d + add[..., 1:N + 1]
     else:
         d = x.clone()
     y = torch.empty_like(d)

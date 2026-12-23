@@ -17,7 +17,7 @@
 # COST: ~15 h on one GB10 at float64. Estimated from the measured Re_tau=180 run
 # (56.7 ms/step at 4.7M cells, dt = 0.0037): scaling cells to 16.4M gives
 # ~197 ms/step, and the finer grid tightens the CFL to dt ~ 0.0011, so 300 time
-# units is ~270k steps. Submit with sbatch; do not run interactively.
+# units is ~270k steps.
 # ------------------------------------------------------------------------------
 
 grid:
@@ -88,7 +88,7 @@ time:
   dt_update_interval: 10
   dt_max: 0.004
   dt_min: 0.00005
-  scheme: "IMEX"
+  scheme: "AB2"
 
 compute:
   device: "auto"

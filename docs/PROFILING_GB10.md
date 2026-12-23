@@ -7,7 +7,7 @@ Where a TorChannel time step spends its time on the local NVIDIA GB10, and every
 | Hardware | NVIDIA GB10 (sm_121), driver 580.126.09, single GPU |
 | Code | branch `feature/les-urban` at `be34b0f` (with the untracked `scripts/profile_gpu.py`) |
 | Settings | `PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1` |
-| Script | `scripts/profile_gpu.py`, launched by `slurm/report_and_profile_gb10.sh` |
+| Script | `scripts/profile_gpu.py` |
 | Raw output | `figures_local/report/profile_cubes.txt`, `profile_channel.txt`, `slurm-report-737.out` |
 | Figure | `figures_local/report/profile.png` (made by `figures_local/tools/profile_fig.py`) |
 
@@ -139,8 +139,7 @@ The step is GPU-bound at the sizes we run, so from here on only less GPU work ma
 ## Reproduce
 
 ```bash
-sbatch --dependency=afterany:<cubes jobid> slurm/report_and_profile_gb10.sh
-# or directly, with the GPU idle:
+# with the GPU idle
 PYTORCH_JIT=0 CC=gcc TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
     python scripts/profile_gpu.py examples/urban_cubes/config.yaml \
     --field results_urban_les32/fields.npz --sizes 64 96 128 192 256 --out profile_cubes.txt

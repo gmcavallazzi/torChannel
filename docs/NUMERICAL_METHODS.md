@@ -224,64 +224,44 @@ Requirements:
 
 Three time integration schemes are available:
 
-### 1. IMEX (Recommended)
+### 1. AB2 (default)
 
-**Implicit-Explicit** scheme combining stability and efficiency.
+Adams-Bashforth 2 for advection and horizontal diffusion, Crank-Nicolson for vertical
+diffusion. With $\mathbf{N}$ = advection + xy-diffusion (+ the SGS stress in LES):
 
-**Explicit terms** (Adams-Bashforth 2):
-- Advection: $(\mathbf{u} \cdot \nabla)u$
-- Horizontal diffusion: $\nu\left(\frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2}\right)$
+$$\mathbf{A} = \Delta t \left[\frac{3}{2} \mathbf{N}^n - \frac{1}{2} \mathbf{N}^{n-1}\right] - \Delta t \nabla p^n$$
 
-**Implicit terms** (Crank-Nicolson):
-- Vertical diffusion: $\nu\frac{\partial^2 u}{\partial z^2}$
+$$\left[I - \frac{\Delta t}{2} \nu \frac{\partial^2}{\partial z^2}\right] \mathbf{u}^{**} = \left[I + \frac{\Delta t}{2} \nu \frac{\partial^2}{\partial z^2}\right] \mathbf{u}^n + \mathbf{A}$$
 
-**Algorithm:**
+$$\nabla^2 p' = \frac{1}{\Delta t} \nabla \cdot \mathbf{u}^{**}, \qquad \mathbf{u}^{n+1} = \mathbf{u}^{**} - \Delta t \nabla p', \qquad p^{n+1} = p^n + p'$$
 
-Explicit prediction:
-$$\mathbf{u}^* = \mathbf{u}^n + \Delta t \left[\frac{3}{2} \text{RHS}^n - \frac{1}{2} \text{RHS}^{n-1}\right]$$
-where RHS includes advection + xy-diffusion.
+The explicit half of Crank-Nicolson acts on $\mathbf{u}^n$ alone. Applied to
+$\mathbf{u}^n + \mathbf{A}$ it would add $\frac{\Delta t}{2} \nu \partial_z^2 \mathbf{A}$, an
+$O(\Delta t^2)$ error per step, and the scheme would be first order. A constant flow rate
+is imposed by a uniform shift of $u$ before the projection.
 
-Implicit correction:
-$$\left[I - \frac{\Delta t}{2} \nu \frac{\partial^2}{\partial z^2}\right] \mathbf{u}^{**} = \mathbf{u}^* + \frac{\Delta t}{2} \nu \frac{\partial^2 \mathbf{u}^n}{\partial z^2}$$
+**Stability:** a CFL condition for advection and xy-diffusion; none from z-diffusion.
 
-Projection:
-$$\mathbf{u}^{n+1} = \mathbf{u}^{**} - \Delta t \nabla \varphi$$
-where $\nabla^2 \varphi = \nabla \cdot \mathbf{u}^{**} / \Delta t$.
+### 2. RK3
 
-**Advantages:**
-- No timestep restriction from z-diffusion
-- Stable for stretched grids with fine wall spacing
-- Good accuracy (2nd-order in time)
+Low-storage three-stage Runge-Kutta (Spalart, Moser & Rogers 1991), as in CaNS. Substep
+$k$ is the AB2 step above with
 
-**Stability:**
-- CFL condition for advection and xy-diffusion
-- Unconditionally stable for z-diffusion
+$$\mathbf{A} = \Delta t \left[\gamma_k \mathbf{N}^k + \zeta_k \mathbf{N}^{k-1}\right] - \Delta t_k \nabla p, \qquad \Delta t_k = (\gamma_k + \zeta_k) \Delta t$$
 
-### 2. Adams-Bashforth 2 (AB2)
+and $\Delta t_k$ in place of $\Delta t$ everywhere else:
 
-Fully explicit 2nd-order scheme.
+| $k$ | $\gamma_k$ | $\zeta_k$ | $\Delta t_k / \Delta t$ |
+|---|---|---|---|
+| 1 | 8/15 | 0 | 8/15 |
+| 2 | 5/12 | -17/60 | 2/15 |
+| 3 | 3/4 | -5/12 | 1/3 |
 
-**Algorithm:**
+Each substep ends with a pressure solve, so the velocity is divergence-free at every
+stage. Crank-Nicolson keeps the overall order at two, with a smaller error than AB2 at
+the same $\Delta t$. The scheme is self-starting. It supports the plain channel and LES.
 
-Explicit step:
-$$\mathbf{u}^* = \mathbf{u}^n + \Delta t \left[\frac{3}{2} \text{RHS}^n - \frac{1}{2} \text{RHS}^{n-1}\right]$$
-where RHS includes all terms (advection + diffusion).
-
-Projection:
-$$\mathbf{u}^{n+1} = \mathbf{u}^* - \Delta t \nabla \varphi$$
-
-**Advantages:**
-- Simple implementation
-- Fast per-step computation
-
-**Disadvantages:**
-- Stricter timestep restriction (includes z-diffusion)
-- Requires smaller Δt for stretched grids
-
-**Stability:**
-- CFL condition for advection
-- Diffusion stability: $\Delta t < 0.5 \frac{\Delta z_{\text{min}}^2}{\nu}$
-- For stretched grids: can be very restrictive
+**Stability:** the advective limit is $\text{CFL} = \sqrt{3}$.
 
 ### 3. Forward Euler (FE)
 

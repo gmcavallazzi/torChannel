@@ -20,7 +20,7 @@ transition transient, not the control:
 
 ```bash
 # 1. get a turbulent field (see ../re180_open/)
-sbatch slurm/re180_open_gb10.sh
+torchannel-run examples/re180_open/config.yaml
 
 # 2. run the controller
 python examples/opposition_control/run.py --field results_re180_open/fields.npz

@@ -179,6 +179,18 @@ def test_triton_sweep_matches_reference(dtype, tol, n):
     assert torch.allclose(got, ref, atol=tol * ref.abs().max(), rtol=0)
     assert torch.equal(got[0], field[0]) and torch.equal(got[:, :, -1], field[:, :, -1])
 
+    # with an explicit increment added after the stencil (the Crank-Nicolson step)
+    inc = torch.randn_like(field)
+    got = field.clone()
+    tridiag.sweep_(got[1:12, 1:10, :], a, ip, up, st, add=inc[1:12, 1:10, :])
+    ref = field.clone()
+    tridiag._triton_failed = True
+    try:
+        tridiag.sweep_(ref[1:12, 1:10, :], a, ip, up, st, add=inc[1:12, 1:10, :])
+    finally:
+        tridiag._triton_failed = False
+    assert torch.allclose(got, ref, atol=tol * ref.abs().max(), rtol=0)
+
     a2, b2, c2 = _diag_dominant((7, 5), n, dtype, "cuda")
     ip2, up2 = tridiag.sweep_factors(a.expand(7, 5, n), b2, c2)
     z = torch.randn(7, 5, n, dtype=torch.complex128 if dtype == torch.float64 else torch.complex64,

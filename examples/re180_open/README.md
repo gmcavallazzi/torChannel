@@ -63,8 +63,6 @@ closest to the target flow.
 ## Running
 
 ```bash
-sbatch slurm/re180_open_gb10.sh
-# or locally:
 PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
     python main.py examples/re180_open/config.yaml
 ```

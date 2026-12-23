@@ -15,7 +15,7 @@
 # the TorChannel results, for the time steps. SIZES defaults to the grids TorChannel ran.
 set -e
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
-[ -f slurm/local.env ] && . slurm/local.env     # this machine's paths, see slurm/local.env.example
+[ -f slurm/local.env ] && . slurm/local.env     # optional: this machine's paths
 : "${BENCH_DIR:?set BENCH_DIR to the benchmark data folder}"
 CANS=${CANS:-$HOME/CaNS}
 PY=${PYTHON:-python}

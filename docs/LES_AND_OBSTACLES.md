@@ -1,6 +1,7 @@
 # LES and solid obstacles
 
-Two additions that work separately or together, both for `time.scheme: IMEX` only.
+Two additions that work separately or together. LES runs with `time.scheme: AB2` or
+`RK3`; obstacles need `AB2`.
 With neither enabled the DNS path is unchanged by them (checked bit for bit).
 
 ## LES

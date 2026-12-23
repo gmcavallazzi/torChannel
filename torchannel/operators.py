@@ -390,7 +390,7 @@ def _z_laplacian(kind: str, nz: int, dz_c: torch.Tensor, dz_f: torch.Tensor,
 
 def diffuse_z_(field: torch.Tensor, kind: str, dt, nu: float, nx: int, ny: int, nz: int,
                dz_c: torch.Tensor, dz_f: torch.Tensor, top_wall_bc_type: str = 'dirichlet',
-               theta: float = 0.5) -> torch.Tensor:
+               theta: float = 0.5, add=None) -> torch.Tensor:
     """Implicit z-diffusion of one velocity component, in place (theta method).
 
         (I - theta dt nu D2) x^{n+1} = (I + (1-theta) dt nu D2) x^n
@@ -400,6 +400,12 @@ def diffuse_z_(field: torch.Tensor, kind: str, dt, nu: float, nx: int, ny: int, 
     is formed inside the sweep from each column and its boundary rows (tridiag.sweep_),
     so the field is read once and written once per sweep. Ghosts and walls are not
     written.
+
+    add: the explicit increment of the step (same shape as field), added to the
+    right-hand side AFTER the explicit half of the operator, which must act on x^n
+    alone:  (I - theta dt nu D2) x^{n+1} = (I + (1-theta) dt nu D2) x^n + add.
+    Without it, field must already hold x^n + add and the explicit half also acts on
+    add -- an O(nu dt^2) error per step, i.e. first order overall.
     """
     lm, l0, lp = _z_laplacian(kind, nz, dz_c, dz_f, top_wall_bc_type)
     alpha = theta * dt * nu
@@ -415,7 +421,8 @@ def diffuse_z_(field: torch.Tensor, kind: str, dt, nu: float, nx: int, ny: int, 
         c[-1:].zero_()
     a, b, c, cm, c0, cp = (t.to(field.dtype).contiguous() for t in (a, b, c, cm, c0, cp))
     ip, up = sweep_factors(a, b, c)
-    sweep_(field[1:nx+1, 1:ny+1, :], a, ip, up, (cm, c0, cp))
+    sweep_(field[1:nx+1, 1:ny+1, :], a, ip, up, (cm, c0, cp),
+           add=None if add is None else add[1:nx+1, 1:ny+1, :])
     return field
 
 

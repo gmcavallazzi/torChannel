@@ -151,6 +151,8 @@ class ChannelFlow:
         # with torch.as_tensor(x, device=cuda) every step is a blocking host->device
         # copy: the CPU waits for the GPU queue to drain and cannot run ahead.
         self._dt_t = torch.zeros((), device=self.device, dtype=torch.float64)
+        self._dt_rk = [torch.zeros((), device=self.device, dtype=torch.float64) for _ in range(3)]
+        self._coefs = {}            # per call site: the increment's weights, on the device
         self._ramp_t = torch.zeros((), device=self.device, dtype=torch.float64)
 
     def _setup_device(self, config):
@@ -256,16 +258,26 @@ class ChannelFlow:
         self.dt_max = time_cfg.get('dt_max', 0.01)
         self.dt_min = time_cfg.get('dt_min', 0.0001)
 
-        self.time_scheme = time_cfg.get('scheme', 'IMEX')
-        if self.time_scheme not in ('IMEX', 'FE'):
-            raise ValueError(f"Unknown time.scheme: {self.time_scheme!r}. Must be 'IMEX' or 'FE'")
-        if self.time_scheme != 'IMEX':
-            needs_imex = [k for k in ('les', 'obstacles', 'canopy')
-                          if config.get(k, {}).get('enabled', False)]
-            if self.pressure_gradient is not None:
-                needs_imex.append('flow.pressure_gradient')
-            if needs_imex:
-                raise ValueError(f"{', '.join(needs_imex)} requires time.scheme: IMEX")
+        # AB2: AB2 + Crank-Nicolson in z ('IMEX' is the old name, kept as an alias).
+        # RK3: low-storage RK3 (Spalart, Moser & Rogers 1991, as CaNS), Crank-Nicolson in
+        # z in every substep. FE: forward Euler, for tests and small cases.
+        scheme = time_cfg.get('scheme', 'AB2')
+        scheme = 'AB2' if scheme == 'IMEX' else scheme
+        if scheme not in ('AB2', 'RK3', 'FE'):
+            raise ValueError(f"Unknown time.scheme: {scheme!r}. Must be 'AB2' (or 'IMEX'), 'RK3' or 'FE'")
+        self.time_scheme = scheme
+        on = [k for k in ('les', 'obstacles', 'canopy') if config.get(k, {}).get('enabled', False)]
+        if scheme == 'FE':
+            needs = on + (['flow.pressure_gradient'] if self.pressure_gradient is not None else [])
+            if needs:
+                raise ValueError(f"{', '.join(needs)} requires time.scheme: AB2 (IMEX)")
+        if scheme == 'RK3':
+            # A forcing defined at the RK substeps is not the AB2 constraint force, and the
+            # obstacles' masked Crank-Nicolson solve has no substep coefficients yet.
+            needs = [k for k in on if k in ('obstacles', 'canopy')]
+            if needs:
+                raise ValueError(f"{', '.join(needs)} requires time.scheme: AB2 (IMEX); "
+                                 f"RK3 supports the plain channel and LES")
 
     def _setup_output(self, config):
         """Output intervals and results folder. Returns True if this is a restart."""
@@ -485,6 +497,7 @@ class ChannelFlow:
         # hundreds of kernel launches that torch.compile cannot merge; a graph
         # replays them with about one.
         self._pgraph = None
+        self._pg_in = None          # the Poisson solve's input buffer (graph-static when graphed)
         self._pg_cudagraph = (os.environ.get("TORCHANNEL_POISSON_CUDAGRAPH", "0") == "1"
                               and self.device.type == 'cuda'
                               and self.solver_type == 'fft')
@@ -613,7 +626,8 @@ class ChannelFlow:
         """Replay (or first capture) the FFT-Poisson solve as a CUDA graph.
         Returns the pressure (the solver's persistent workspace_p)."""
         if self._pgraph is None:
-            self._pg_in = rhs.to(self.dtype_poisson).clone()   # static capture input
+            if self._pg_in is None:
+                self._pg_in = rhs.to(self.dtype_poisson).clone()   # static capture input
             warm = torch.cuda.Stream()
             warm.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(warm):
@@ -623,7 +637,8 @@ class ChannelFlow:
             self._pgraph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self._pgraph):
                 self._pg_out = solve_poisson_fft(self._pg_in, self.fft_data)
-        self._pg_in.copy_(rhs)
+        if rhs is not self._pg_in:
+            self._pg_in.copy_(rhs)
         self._pgraph.replay()
         return self._pg_out
 
@@ -831,47 +846,212 @@ class ChannelFlow:
         return u_bulk, self.forcing
 
     def step_imex(self, dt):
-        """One IMEX step; returns (bulk velocity, body force).
+        """One AB2 step; returns (bulk velocity, body force).
 
         Advection and xy-diffusion explicit (AB2), z-diffusion implicit
         (Crank-Nicolson), then the body force, the projection and the pressure:
 
-            u*      = u^n + dt (3/2 H^n - 1/2 H^{n-1} - grad p^n)
-            u**     = u*  + dt nu/2 d2/dz2 (u** + u^n)
+            A       = dt (3/2 H^n - 1/2 H^{n-1}) - dt grad p^n
+            u**     - dt nu/2 d2/dz2 u** = u^n + dt nu/2 d2/dz2 u^n + A
             lap p'  = div(u** + dt f) / dt
             u^{n+1} = u** + dt f - dt grad p',   p^{n+1} = p^n + p'
+
+        The explicit half of Crank-Nicolson acts on u^n ALONE: applied to u^n + A it
+        adds dt nu/2 d2/dz2 A, O(nu dt^2) per step, and the scheme drops to first order.
         """
         dt_t = self._dt_t.fill_(dt)
-        self.apply_bc_uvw()
-        # with obstacles, the explicit half of Crank-Nicolson is taken here, at level n
-        lap_n = (None if self.obstacles is None
-                 else self.obstacles.explicit_diffusion(self.u, self.v, self.w))
-
-        self._advance_explicit(dt)
-        # The full dt and outside AB2, like CaNS (rk.f90): extrapolating a pressure
-        # gradient that is about to be corrected is meaningless. Before the z-solve,
-        # so that it is on the right-hand side of the implicit system.
-        if self.incremental_pressure:
-            self._subtract_gradient(self.p, dt_t)
-        f_lag = self._apply_lagged_force(dt)
-
-        self.apply_bc_uvw()
-        self._diffuse_z(dt, dt_t, lap_n)
+        if self.obstacles is not None:
+            return self._step_imex_obstacles(dt, dt_t)
+        first = self.rhs_prev is None
+        self._crank_nicolson_update(dt, dt_t, dt if first else 1.5 * dt, 0.0 if first else -0.5 * dt,
+                                    slot='ab2_first' if first else 'ab2')
         if self.canopy is not None:
             self._force_canopy(dt_t)
+        self._force_and_project(dt, dt_t)
+        self.apply_bc_uvw()
+        return self._bulk_velocity(), self.forcing
 
-        if self.obstacles is not None:
-            p_corr = self._force_and_project_obstacles(dt, dt_t, f_lag)
-        else:
-            self._apply_bulk_forcing(dt)
-            self.apply_bc_uvw()
-            p_corr = self._solve_pressure(self._divergence() / dt)
-            self._subtract_gradient(p_corr, dt_t)
+    def _force_and_project(self, dt, dt_t):
+        """Bulk forcing, projection, pressure update: the end of a step or substep.
 
+        Fused (CUDA + Triton, FFT solver, incremental pressure): the divergence goes
+        straight into the Poisson solve's input, unscaled, so the solve returns
+        phi = dt p'; then one kernel does u <- u - grad phi + c and p <- p + phi/dt,
+        with c the bulk-velocity shift. A uniform shift of the interior commutes
+        with the projection (its divergence is zero once the ghosts follow, and the
+        divergence here is taken before it), so it can wait for that kernel.
+        """
+        fused = (self.incremental_pressure and self.solver_type != 'direct'
+                 and stencils.available(self.u, self.v, self.w, self.p))
+        shift = None
+        if self.pressure_gradient is not None:
+            self.forcing = self.pressure_gradient       # applied in the momentum step
+        elif not self.freeze_forcing:
+            shift = self.U_bulk - self._bulk_velocity()
+            self.forcing = shift / dt
+            if not fused:
+                self._shift_u(shift)
+        self.apply_bc_uvw()
+        if fused:
+            if self._pg_in is None:
+                self._pg_in = torch.empty((self.nx, self.ny, self.nz), dtype=self.dtype_poisson,
+                                          device=self.device)
+            if stencils.divergence_(self.u, self.v, self.w, self._pg_in, self.nx, self.ny, self.nz,
+                                    self.dx, self.dy, self._idz_f_c):
+                phi = self._solve_pressure(self._pg_in)
+                if self.p.data_ptr() == phi.data_ptr():     # never accumulate into the workspace
+                    self.p = self.p.clone()
+                if stencils.project_update_(self.u, self.v, self.w, phi, self.p, dt_t,
+                                            self.nx, self.ny, self.nz, self.dx, self.dy,
+                                            self._idz_c_c, shift=shift):
+                    return
+                raise RuntimeError("fused projection failed after the Poisson solve")
+            if shift is not None:                      # the kernel could not run
+                self._shift_u(shift)
+                self.apply_bc_uvw()
+        p_corr = self._solve_pressure(self._divergence() / dt)
+        self._subtract_gradient(p_corr, dt_t)
         # p' has valid ghosts (the boundary conditions are linear) and zero mean (the
         # singular mode is pinned), so the sum has both and cannot drift.
         self.p = self.p + p_corr if self.incremental_pressure else p_corr
+
+    def _crank_nicolson_update(self, dt, dt_t, a_now, a_prev, slot, store_n=True):
+        """u <- (I - dt nu/2 D2)^-1 [(I + dt nu/2 D2) u + A], the momentum step of
+        both schemes, with A = a_now N + a_prev N_prev - dt grad p (+ dt f for a
+        fixed pressure gradient) and N = advection + xy-diffusion (+ SGS) at u.
+
+        A goes into N_prev's storage, dead once read, so it costs no memory, and
+        into the Thomas sweep as an increment the stencil does not see: u is read
+        once and written once. Without LES, on CUDA, A is formed by the RHS kernel
+        itself. slot names the call site (its weights stay on the device);
+        store_n=False when N will not be needed again (the last RK3 substep).
+        """
         self.apply_bc_uvw()
+        if self._fused_increment(dt, dt_t, a_now, a_prev, slot, store_n):
+            return
+        rhs = self._explicit_rhs(z_diffusion=False)
+        if self.sgs is not None:
+            self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
+        incr = self._increment(rhs, a_now, a_prev)
+        self.rhs_prev = rhs
+        if self.incremental_pressure:
+            # the full dt and outside the extrapolation, like CaNS (rk.f90)
+            incr = self._subtract_gradient_from(incr, self.p, dt_t)
+        if self.pressure_gradient is not None:
+            # A fixed force goes in whole, as part of the increment: at steady state
+            # (I - dt nu/2 D2) u = (I + dt nu/2 D2) u + dt f  <=>  -nu D2 u = f exactly
+            incr[0][1:self.nx + 1, 1:self.ny + 1, 1:self.nz + 1] += self.pressure_gradient * dt
+        for q, kind, a in zip((self.u, self.v, self.w), 'uvw', incr):
+            diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
+                       self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
+
+    def _fused_increment(self, dt, dt_t, a_now, a_prev, slot, store_n):
+        """The momentum step with N and A from one kernel; False if it cannot run."""
+        if self.sgs is not None or not stencils.available(self.u, self.v, self.w, self.p):
+            return False
+        if self._rhs_buffers is None:
+            self._rhs_buffers = [tuple(torch.zeros_like(q) for q in (self.u, self.v, self.w))
+                                 for _ in range(2)]
+        b0, b1 = self._rhs_buffers
+        has_prev = self.rhs_prev is not None
+        if has_prev and self.rhs_prev is not b0 and self.rhs_prev is not b1:
+            return False                                 # history from another path
+        out, inc = (b1, b0) if self.rhs_prev is b0 else (b0, b1)
+        force = self.pressure_gradient is not None
+        coef = self._coef(slot, (a_now, a_prev, dt, self.pressure_gradient * dt if force else 0.0))
+        p = self.p if self.incremental_pressure else None
+        if not stencils.momentum_rhs_imex_(self.u, self.v, self.w, out, self.nx, self.ny, self.nz,
+                                           self.dx, self.dy, self._idz_c_c, self._idz_f_c, self.nu,
+                                           incr=inc, coef=coef, p=p, has_prev=has_prev,
+                                           store_n=store_n, add_f=force):
+            return False
+        self.rhs_prev = out if store_n else None
+        for q, kind, a in zip((self.u, self.v, self.w), 'uvw', inc):
+            diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
+                       self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
+        return True
+
+    def _coef(self, slot, values):
+        """The weights as a device tensor of the compute dtype, one per call site,
+        rewritten with fill_ only when they change (no host->device copy)."""
+        t, old = self._coefs.get(slot, (None, None))
+        if t is None:
+            t = torch.zeros(4, dtype=self.dtype, device=self.device)
+        if old != values:
+            for n, x in enumerate(values):
+                t[n].fill_(x)
+            self._coefs[slot] = (t, values)
+        return t
+
+    def _increment(self, rhs, a_now, a_prev):
+        """a_now N + a_prev N_prev, in storage nothing else will read."""
+        if self.rhs_prev is not None:
+            for q, h in zip(self.rhs_prev, rhs):
+                q.mul_(a_prev).add_(h, alpha=a_now)
+            return self.rhs_prev
+        if self._rhs_buffers is not None and rhs is not None and any(rhs is b for b in self._rhs_buffers):
+            spare = self._rhs_buffers[1] if rhs is self._rhs_buffers[0] else self._rhs_buffers[0]
+            for q, h in zip(spare, rhs):
+                torch.mul(h, a_now, out=q)
+            return spare
+        return tuple(h * a_now for h in rhs)
+
+    def _subtract_gradient_from(self, fields, p, dt):
+        """(fu, fv, fw) - dt grad(p), in place where the fast kernel runs."""
+        fu, fv, fw = fields
+        if stencils.project_(fu, fv, fw, p, dt, self.nx, self.ny, self.nz,
+                             self.dx, self.dy, self._idz_c_c):
+            return fields
+        return project_velocity(fu, fv, fw, p, self.nx, self.ny, self.nz,
+                                self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt)
+
+    def _step_imex_obstacles(self, dt, dt_t):
+        """The AB2 step with obstacles. Their masked Crank-Nicolson solve takes the
+        explicit half at level n itself (lap_n), so the explicit update goes into u."""
+        self.apply_bc_uvw()
+        lap_n = self.obstacles.explicit_diffusion(self.u, self.v, self.w)
+        self._advance_explicit(dt)
+        if self.incremental_pressure:
+            self._subtract_gradient(self.p, dt_t)
+        f_lag = self._apply_lagged_force(dt)
+        self.apply_bc_uvw()
+        self._diffuse_z(dt, dt_t, lap_n)
+        p_corr = self._force_and_project_obstacles(dt, dt_t, f_lag)
+        self.p = self.p + p_corr if self.incremental_pressure else p_corr
+        self.apply_bc_uvw()
+        return self._bulk_velocity(), self.forcing
+
+    # (gamma_k, zeta_k): u += dt (gamma_k N^k + zeta_k N^{k-1}); substep k spans
+    # (gamma_k + zeta_k) dt = 8/15, 2/15, 1/3 of the step. CaNS rkcoeff, param.f90.
+    RK3_COEFFS = ((32.0 / 60.0, 0.0), (25.0 / 60.0, -17.0 / 60.0), (45.0 / 60.0, -25.0 / 60.0))
+
+    def step_rk3(self, dt):
+        """One low-storage RK3 step; returns (bulk velocity, body force).
+
+        Each substep k, of length dt_k = (gamma_k + zeta_k) dt, is the AB2 step with
+        the explicit weights (gamma_k dt, zeta_k dt) and dt_k for everything else:
+
+            A       = dt (gamma_k N^k + zeta_k N^{k-1}) - dt_k grad p
+            u**     - dt_k nu/2 d2/dz2 u** = u^k + dt_k nu/2 d2/dz2 u^k + A
+            lap p'  = div(u** + dt_k f) / dt_k
+            u^{k+1} = u** + dt_k f - dt_k grad p',   p <- p + p'
+
+        N = advection + xy-diffusion (+ the SGS stress, re-evaluated every substep).
+        Self-starting: no history crosses a step. The body force is the sum over the
+        substeps, per unit time.
+        """
+        self.rhs_prev = None
+        impulse = 0.0
+        for k, (gamma, zeta) in enumerate(self.RK3_COEFFS):
+            dt_k = (gamma + zeta) * dt
+            dt_t = self._dt_rk[k].fill_(dt_k)
+            self._crank_nicolson_update(dt_k, dt_t, gamma * dt, zeta * dt, slot=f'rk{k}',
+                                        store_n=k < 2)
+            self._force_and_project(dt_k, dt_t)
+            impulse = impulse + self.forcing * dt_k
+        self.apply_bc_uvw()
+        self.rhs_prev = None
+        self.forcing = impulse / dt
         return self._bulk_velocity(), self.forcing
 
     def _advance_explicit(self, dt):
@@ -893,23 +1073,18 @@ class ChannelFlow:
         self.rhs_prev = rhs
 
     def _apply_lagged_force(self, dt):
-        """The part of the body force known before the viscous solve; returns it.
-
-        Applying all of it afterwards leaves an O(nu dt/dz) excess of wall stress at
-        steady state. With obstacles the known force goes in here and only its change
-        afterwards; in the plain channel with a fixed pressure gradient, half goes in
-        on each side of the solve, which cancels the splitting error exactly. (The
-        constant-flow-rate channel keeps the CaNS ordering: all of it afterwards.)
+        """Obstacles: the part of the body force known before the viscous solve, into u;
+        returns it. Applying all of it afterwards leaves an O(nu dt/dz) excess of wall
+        stress at steady state; the change of the force goes in afterwards
+        (_force_and_project_obstacles). The plain channel puts its fixed force into
+        the increment of the Crank-Nicolson update instead.
         """
         f_lag = 0.0
         if self.pressure_gradient is not None:
             f_lag = self.pressure_gradient
-        elif self.obstacles is not None and not self.freeze_forcing:
+        elif not self.freeze_forcing:
             f_lag = self.forcing
-        if self.obstacles is not None:
-            self.obstacles.add_uniform(self.u, f_lag * dt)
-        elif self.pressure_gradient is not None:
-            self._shift_u(0.5 * f_lag * dt)
+        self.obstacles.add_uniform(self.u, f_lag * dt)
         return f_lag
 
     def _diffuse_z(self, dt, dt_t, lap_n):
@@ -933,22 +1108,6 @@ class ChannelFlow:
             ramp = min(1.0, (self.current_step - self.initial_step) / self.canopy_ramp)
         ramp_t = self._ramp_t.fill_(ramp)
         self.canopy_drag = self.canopy.apply_forcing(self.u, self.v, self.w, dt_t, ramp_t)
-
-    def _apply_bulk_forcing(self, dt):
-        """Body force of the plain channel, as a uniform shift of u.
-
-        Constant flow rate: the shift puts the bulk velocity exactly on target and the
-        force is DIAGNOSED from it (CaNS, main.f90). A uniform shift is
-        divergence-free, and the mean of dp/dx over a periodic direction is zero, so
-        the projection that follows cannot move the bulk velocity off target.
-        """
-        if self.pressure_gradient is not None:
-            self.forcing = self.pressure_gradient
-            self._shift_u(0.5 * self.forcing * dt)
-        elif not self.freeze_forcing:
-            correction = self.U_bulk - self._bulk_velocity()
-            self._shift_u(correction)
-            self.forcing = correction / dt
 
     def _force_and_project_obstacles(self, dt, dt_t, f_lag):
         """Flow-rate correction + no-slip on the solids + projection, n_iter times.
@@ -982,7 +1141,8 @@ class ChannelFlow:
 
     def run_simulation(self):
         """Advance to n_steps or t_max. Returns False if the solution blew up."""
-        advance = self.step_imex if self.time_scheme == 'IMEX' else self.step_forward_euler
+        advance = {'AB2': self.step_imex, 'RK3': self.step_rk3,
+                   'FE': self.step_forward_euler}[self.time_scheme]
         header = self._print_header()
         series = TimeSeries(os.path.join(self.results_folder, 'timeseries.npz'),
                             extra=() if self.obstacles is None else ('form_drag', 'fric_drag'))
@@ -1036,7 +1196,9 @@ class ChannelFlow:
 
     def _print_header(self):
         """Grid summary and column titles; returns the titles."""
-        scheme = {'IMEX': "IMEX (AB2 + Implicit z-diffusion)", 'FE': "Forward Euler (Explicit)"}
+        scheme = {'AB2': "AB2 + Crank-Nicolson z-diffusion",
+                  'RK3': "low-storage RK3 + Crank-Nicolson z-diffusion per substep",
+                  'FE': "Forward Euler (Explicit)"}
         plus = self.Re_tau / self.delta             # 1 / wall unit, at the target Re_tau
         dz_min, dz_max = self.dz_f.min().item(), self.dz_f.max().item()
         print("="*90, flush=True)

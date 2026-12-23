@@ -1,7 +1,7 @@
-"""Short runs of the h/64 cubes and the canopy for slurm/gpu_check_gb10.sh.
+"""Short runs of the h/64 cubes and the canopy, to check the GPU path before a long run.
 
     python scripts/gpu_check.py prepare     # write results_gpu_check/{cubes,canopy}.yaml
-    python scripts/gpu_check.py verify      # finite, and the canopy agrees with the CPU
+    python scripts/gpu_check.py verify      # after running both: finite, and the canopy agrees with the CPU
 
 The CPU reference, results_gpu_check/cpu_reference.npz, is the timeseries.npz of the
 first steps of config_paper.yaml on the CPU, printed at every step.
@@ -23,7 +23,7 @@ def prepare():
         first = 0
         if cfg['initialization'].get('type') != 'interpolate':
             first = int(np.load(cfg['initialization']['field_file'])['step'])
-        cfg['time']['n_steps'] = first + steps
+        cfg['time'].update(n_steps=first + steps, t_max=1e9)     # the start field may be at t_max
         cfg['output'].update(results_folder=f'{OUT}/{name}', n_out=1, n_save=100, n_snapshot=0)
         cfg['statistics'].update(n_stats=20, t_stats=0.0)
         os.makedirs(f'{OUT}/{name}', exist_ok=True)

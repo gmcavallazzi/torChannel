@@ -86,15 +86,15 @@ torchannel-run <config.yaml>        # or: python main.py <config.yaml>
 **Key Methods**:
 - `__init__(config_file)`: Initialize simulation
 - `run_simulation()`: Main time loop
-- `step_AB2()`: Adams-Bashforth 2 time step
-- `step_IMEX()`: IMEX time step
-- `step_FE()`: Forward Euler time step
+- `step_imex()`: AB2 + Crank-Nicolson time step (`time.scheme: AB2`)
+- `step_rk3()`: RK3 + Crank-Nicolson time step (`time.scheme: RK3`)
+- `step_forward_euler()`: Forward Euler time step
 
 **Time Loop Structure**:
 ```python
 for step in range(n_steps):
     # 1. Compute RHS (advection + diffusion)
-    # 2. Time integration (AB2 or IMEX)
+    # 2. Time integration (AB2 or RK3)
     # 3. Apply forcing
     # 4. Pressure projection (solve Poisson equation)
     # 5. Velocity correction (subtract pressure gradient)
@@ -759,7 +759,7 @@ $$\text{Memory} \approx (n_x \times n_y \times n_z) \times 32 \text{ bytes/point
 ```python
 with torch.profiler.profile() as prof:
     # Code to profile
-    solver.step_IMEX()
+    solver.step_imex(dt)
 
 print(prof.key_averages().table(sort_by="cuda_time_total"))
 ```

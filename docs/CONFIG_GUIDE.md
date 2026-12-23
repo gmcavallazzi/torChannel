@@ -309,7 +309,7 @@ time:
   dt_min: 0.002           # Minimum allowed timestep
 
   # Time integration scheme
-  scheme: "IMEX"  # Options: "IMEX", "FE"
+  scheme: "AB2"  # Options: "AB2", "RK3", "FE"
 ```
 
 ### Basic Parameters
@@ -331,7 +331,7 @@ time:
 
 - **CFL_target** (float): Target CFL number
   - $\text{CFL} = \Delta t \times \left(\frac{|u|}{\Delta x} + \frac{|v|}{\Delta y} + \frac{|w|}{\Delta z}\right)$
-  - Typical range: 0.2-0.5
+  - Typical range: 0.2-0.4 with AB2, up to about 0.6 with RK3
   - Smaller CFL → more stable but slower
   - Automatically adjusts $\Delta t$ to maintain target CFL
 
@@ -350,18 +350,27 @@ time:
 
 ### Time Integration Schemes
 
-#### IMEX (Recommended)
+Both production schemes treat wall-normal (z) diffusion implicitly (Crank-Nicolson), so
+the fine near-wall spacing does not limit $\Delta t$, and both are second order in time.
+
+#### AB2 (default)
 ```yaml
-scheme: "IMEX"
+scheme: "AB2"      # "IMEX" is accepted as an alias
 ```
-- **I**mplicit-**Ex**plicit scheme
-- **Implicit**: Wall-normal (z) diffusion (2nd-order Crank-Nicolson)
-- **Explicit**: Advection + xy-diffusion (Adams-Bashforth 2)
-- **Advantages**:
-  - No timestep restriction from z-diffusion (can use larger dt)
-  - Stable for stretched grids with fine near-wall spacing
-  - Recommended for all production runs
-- **Stability**: $\text{CFL} < 0.5$ typically safe
+- Adams-Bashforth 2 for advection and xy-diffusion; one pressure solve per step
+- Works with every model: LES, obstacles, canopy, control
+- $\text{CFL} < 0.5$ typically safe
+
+#### RK3
+```yaml
+scheme: "RK3"
+```
+- Low-storage three-stage Runge-Kutta (Spalart, Moser & Rogers 1991), with
+  Crank-Nicolson and a pressure solve in every substep
+- A step costs about three AB2 steps, is more accurate at the same $\Delta t$, and
+  allows a larger one: the advective limit is $\text{CFL} = \sqrt{3}$
+- Self-starting: no history crosses a step
+- Plain channel and LES only; with obstacles or the canopy the solver stops with an error
 
 #### Forward Euler (FE)
 ```yaml
@@ -377,9 +386,9 @@ scheme: "FE"
 
 ### Recommendations
 
-- **For production runs**: Use `scheme: "IMEX"` with adaptive timestepping
+- **For production runs**: Use `scheme: "AB2"` or `"RK3"` with adaptive timestepping
   ```yaml
-  scheme: "IMEX"
+  scheme: "AB2"
   dt: 0.005
   CFL_target: 0.25
   dt_update_interval: 10
@@ -610,7 +619,7 @@ time:
   dt: 0.005
   CFL_target: 0.25
   dt_update_interval: 10
-  scheme: "IMEX"
+  scheme: "AB2"
 
 statistics:
   enabled: true
@@ -635,7 +644,7 @@ statistics:
 
 ### Time Integration
 
-1. **Use IMEX scheme** for stability and efficiency
+1. **Use AB2 or RK3**, not FE
 
 2. **Enable adaptive timestepping** to maintain target CFL
 
@@ -693,7 +702,7 @@ statistics:
 
 **Solutions**:
 1. Reduce dt or CFL_target
-2. Use IMEX scheme instead of AB2
+2. Use `scheme: "RK3"`, which is stable to a larger CFL than AB2
 3. Check initial conditions (reduce perturbation_intensity)
 4. Increase grid resolution near walls (larger gamma)
 

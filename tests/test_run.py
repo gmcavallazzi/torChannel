@@ -148,4 +148,4 @@ def test_blow_up_stops_the_run_and_fails_the_job(tmp_path):
 
 def test_unknown_time_scheme_is_rejected(tmp_path):
     with pytest.raises(ValueError, match='time.scheme'):
-        ChannelFlow(_config(tmp_path, time={'scheme': 'RK3'}))
+        ChannelFlow(_config(tmp_path, time={'scheme': 'RK4'}))

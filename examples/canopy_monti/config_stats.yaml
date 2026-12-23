@@ -32,7 +32,7 @@ time:
   dt_update_interval: 10
   dt_max: 0.002
   dt_min: 2.0e-05
-  scheme: IMEX
+  scheme: "AB2"
 solver:
   type: fft
 canopy:

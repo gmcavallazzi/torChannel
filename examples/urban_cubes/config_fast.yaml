@@ -49,7 +49,7 @@ initialization:
 solver: {type: "fft", poisson: diagonal}
 
 time:
-  scheme: "IMEX"
+  scheme: "AB2"
   dt: 0.0005
   dt_update_interval: 10
   CFL_target: 0.6

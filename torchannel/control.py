@@ -52,10 +52,10 @@ class ChannelFlowEnv:
             raise ValueError("provide either config_file or flow")
         self.flow = flow if flow is not None else ChannelFlow(config_file=config_file)
 
-        if self.flow.time_scheme != 'IMEX':
+        if self.flow.time_scheme != 'AB2':
             raise NotImplementedError(
                 f"the control API drives step_imex; time.scheme is "
-                f"{self.flow.time_scheme!r}. Use IMEX.")
+                f"{self.flow.time_scheme!r}. Use AB2 (IMEX).")
 
         self.action_interval = float(action_interval)
         self.max_action = float(max_action)

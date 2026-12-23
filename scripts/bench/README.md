@@ -18,13 +18,16 @@ report (`report/report.md` + figures) from the raw data.
 ## Running
 
 ```bash
-# against a frozen copy of the code, after anything else on the GPU
-BENCH_CODE=<code dir> BENCH_OUT=<data dir> PYTHON=<python> \
-    sbatch --dependency=afterany:<jobid> slurm/bench_scaling_gb10.sh
+# with nothing else on the GPU
+export PYTORCH_JIT=0 CC=gcc CXX=g++
+python scripts/bench/telemetry.py start <data dir>
+python scripts/bench/ceilings.py <data dir>
+python scripts/bench/scaling.py run <data dir>    # resumes where it stopped
+python scripts/bench/telemetry.py stop <data dir>
+python scripts/bench/report.py <data dir>         # figures use LaTeX
 
-# smoke test (minutes): QUICK=1 SIZES=32
-python scripts/bench/scaling.py plan          # the matrix
-python scripts/bench/report.py <data dir>     # rebuild the report (module load texlive)
+python scripts/bench/scaling.py plan              # the matrix
+python scripts/bench/scaling.py run <data dir> --quick --sizes 32    # smoke test
 ```
 
 The matrix: 3 cases x {fp64, mixed, fp32} x N^3 for N = 32 ... 768 with
@@ -40,7 +43,7 @@ the CPU, and overshooting it can take the node down.
 ## CaNS
 
 ```bash
-BENCH_DIR=<data dir> PYTHON=<python> sbatch scripts/bench/cans/run_cans_scaling.sh
+BENCH_DIR=<data dir> PYTHON=<python> bash scripts/bench/cans/run_cans_scaling.sh
 python scripts/bench/report.py <data dir>     # adds the comparison section
 ```
 

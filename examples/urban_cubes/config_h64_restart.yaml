@@ -13,8 +13,8 @@
 # an e-folding time of roughly H U_b / (2 u_tau^2) = 12 h/u_tau -- check the
 # u_bulk column of the log before trusting the first part of the window.
 #
-#   sbatch slurm/urban_les_gb10.sh examples/urban_cubes/config_h64.yaml
-#   continue:  RUN_ARGS="--continue --t-max 200" sbatch slurm/urban_les_gb10.sh examples/urban_cubes/config_h64.yaml
+#   torchannel-run examples/urban_cubes/config_h64.yaml
+#   continue:  torchannel-run examples/urban_cubes/config_h64.yaml --continue --t-max 200
 #
 # About 160 ms per step on the GB10 (docs/PROFILING_GB10.md) and dt about half of
 # h/32's: roughly 400 s of wall time per h/u_tau, so t_max 105 is about 12 h.
@@ -57,7 +57,7 @@ initialization:                      # restart of the h/64 run (job 738): time, 
 solver: {type: "fft", poisson: diagonal}
 
 time:
-  scheme: "IMEX"
+  scheme: "AB2"
   dt: 0.0002
   dt_update_interval: 10
   CFL_target: 0.4
