@@ -105,7 +105,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
 | Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
 | Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |
-| Initialisation | `parabolic`, `uniform`, `vortices` (+ seeded random perturbations), restart from a checkpoint, or `interpolate` from a field on a *different* grid |
+| Initialisation | `parabolic`, `uniform` or `vortices`, each with seeded random noise; restart from a checkpoint, or `interpolate` from a field on a *different* grid |
 | Immersed boundary | Rigid filamentous canopies (RKPM direct forcing) — see [`docs/CANOPY.md`](docs/CANOPY.md) |
 | Control | Steppable environment with wall blowing/suction; optional `gymnasium` adapter — see [`torchannel/control.py`](torchannel/control.py) |
 | Precision | `compute.precision: float64` (default, the reference path), `mixed`, or `float32` |

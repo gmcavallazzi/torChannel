@@ -216,7 +216,7 @@ for step in range(n_steps):
 
 - `initialize_flow(...)`:
   - Create initial velocity and pressure fields
-  - Types: "vortices", "random", "parabolic", "laminar"
+  - Types: "vortices", "parabolic", "uniform"
   - Apply no-slip BC at walls
 
 - `initialize_flow_from_file(field_file, device, reset_time)`:
@@ -226,19 +226,18 @@ for step in range(n_steps):
 
 **Initialization Types**:
 
-1. **Vortices** (recommended):
-   - Parabolic base + counter-rotating vortex pairs
+1. **Vortices**:
+   - Parabolic base + counter-rotating vortices + random noise
    - Streamfunction: $\psi = A \sin(k_y y) \sin^2(\pi z / L_z)$
    - $v = -\frac{\partial \psi}{\partial z}$, $w = \frac{\partial \psi}{\partial y}$
 
 2. **Parabolic**:
    - $u(z) = U_{\text{max}} \left[1 - \left(\frac{2z}{L_z} - 1\right)^2\right]$
 
-3. **Random**:
-   - Random perturbations
-
-4. **Laminar**:
+3. **Uniform**:
    - Uniform u = U_bulk
+
+Random noise of amplitude `perturbation_intensity` is added to all three.
 
 ---
 

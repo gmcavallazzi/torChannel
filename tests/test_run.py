@@ -149,3 +149,13 @@ def test_blow_up_stops_the_run_and_fails_the_job(tmp_path):
 def test_unknown_time_scheme_is_rejected(tmp_path):
     with pytest.raises(ValueError, match='time.scheme'):
         ChannelFlow(_config(tmp_path, time={'scheme': 'RK4'}))
+
+
+@pytest.mark.parametrize('kind', ['vortices', 'parabolic', 'uniform'])
+def test_every_noisy_start_varies_along_x(tmp_path, kind):
+    """A start that is the same at every x stays so exactly, and never turns turbulent."""
+    sim = ChannelFlow(_config(tmp_path, initialization={
+        'type': kind, 'perturbation_intensity': 0.1, 'seed': 3}))
+    for q in (sim.u, sim.v, sim.w):
+        q = q[1:-1, 1:-1, 1:-1]
+        assert float((q - q.mean(0, keepdim=True)).abs().max()) > 1e-3

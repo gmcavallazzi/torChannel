@@ -33,19 +33,16 @@ flow:
 # ------------------------------------------------------------------------------
 initialization:
   # Initial flow field type. Valid: "parabolic", "uniform", "vortices",
-  # "interpolate". ("random" and "laminar" are NOT implemented.)
+  # "interpolate".
   type: "vortices"
 
   # Parameters for vortex initialization
-  perturbation_intensity: 0.08  # Amplitude of velocity perturbations
-  n_vortices: 4                # Number of counter-rotating vortex pairs
+  perturbation_intensity: 0.08  # Amplitude of the vortices and of the noise
+  n_vortices: 4                # Number of vortices across the span (even)
   seed: 20260803               # Reproducible perturbations; omit for unseeded
 
   # RESTART FROM CHECKPOINT (uncomment to enable).
-  # This previously pointed at results_big_550_stats/fields.npz, which does not
-  # exist -- the only file in that folder is a 17x18x18 debug stub -- so the
-  # config could not run as shipped.
-  # field_file: "results_big_550_stats/fields.npz"
+  # field_file: "<results folder>/fields.npz"
   # reset_time: false           # false: continue from saved time/step
 
   # NOTE: If field_file is in the output folder, it will be preserved during folder cleaning

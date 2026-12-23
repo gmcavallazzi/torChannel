@@ -102,7 +102,7 @@ What to expect:
 
 **Starting field.** Interpolate a turbulent channel (`type: interpolate`). A field in
 other length units is fitted with `source_half: stretch`, which maps its full height
-onto the new one. `type: vortices` has no streamwise variation; with only weak noise on
+onto the new one. The vortices of `type: vortices` have no streamwise variation; with only weak noise on
 top, the flow can stay non-turbulent indefinitely.
 
 **Checkpoints.** `fields.npz` and the statistics states are written every `n_save`

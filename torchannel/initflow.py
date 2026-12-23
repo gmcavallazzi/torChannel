@@ -142,7 +142,7 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
         # Add counter-rotating vortices using streamfunction
         # psi(y, z) = A * sin(ky * y) * sin^2(pi * z / Lz)
         # v = -dpsi/dz, w = dpsi/dy
-        # u perturbation = 0 (or small random noise)
+        # The same at every x: the noise below is what makes the flow 3-D
         
         A = perturbation_intensity * U_bulk
         # ky determines the number of vortices in y
@@ -184,8 +184,9 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
         # Broadcast w_pert (shape ny, nz+1) to w (shape nx+2, ny+2, nz+1)
         w[1:nx+1, 1:ny+1, :] += w_pert[None, :, :]
 
-    # Add random perturbations
-    if perturbation_intensity > 0.0 and init_type != 'vortices':
+    # Add random perturbations. The vortices need them too: without a variation in x the
+    # flow stays exactly x-invariant and cannot become turbulent.
+    if perturbation_intensity > 0.0:
         print(f"Adding random perturbation with intensity {perturbation_intensity} * U_bulk"
               + (f" (seed={seed})" if seed is not None else " (UNSEEDED)"), flush=True)
         noise_scale = perturbation_intensity * U_bulk

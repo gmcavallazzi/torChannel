@@ -154,11 +154,11 @@ Controls how the flow field is initialized.
 ```yaml
 initialization:
   # Initial flow field type (used when field_file is not specified)
-  type: "vortices"  # Options: "vortices", "random", "parabolic", "laminar"
+  type: "vortices"  # Options: "vortices", "parabolic", "uniform", "interpolate"
 
   # Parameters for vortex initialization
   perturbation_intensity: 0.08  # Amplitude of velocity perturbations
-  n_vortices: 4                 # Number of counter-rotating vortex pairs
+  n_vortices: 4                 # Number of vortices across the span (even)
 
   # RESTART FROM CHECKPOINT (uncomment to enable)
   field_file: "results/fields.npz"  # Path to saved flow field
@@ -167,46 +167,44 @@ initialization:
 
 ### Initialization Types
 
-#### 1. Vortices (Recommended)
+#### 1. Vortices
 ```yaml
 type: "vortices"
 perturbation_intensity: 0.08
 n_vortices: 4
 ```
-- Base parabolic profile + counter-rotating vortex pairs
-- Vortices generated using streamfunction
-- Promotes faster transition to turbulence
-- **perturbation_intensity**: Amplitude relative to U_bulk (0.05-0.15)
-- **n_vortices**: Number of vortex pairs in spanwise direction (2-8)
+- Base parabolic profile + counter-rotating streamwise vortices + random noise
+- The vortices are the same at every x; the noise makes the flow three-dimensional
+- **perturbation_intensity**: amplitude of the vortices and of the noise, relative to
+  U_bulk (0.05-0.15). With 0 the flow stays laminar
+- **n_vortices**: number of vortices across the span, half of each sign, so an even number
 
 #### 2. Parabolic
 ```yaml
 type: "parabolic"
-```
-- Laminar parabolic profile: $u(z) = U_{\text{max}} \left[1 - \left(\frac{2z}{L_z} - 1\right)^2\right]$
-- U_max = 1.5 × U_bulk (for channel flow)
-- Useful for testing
-
-#### 3. Random
-```yaml
-type: "random"
 perturbation_intensity: 0.1
 ```
-- Random velocity perturbations
-- Fast transition but initially chaotic
-- Requires longer settling time
+- Laminar profile with U_max = 1.5 × U_bulk; half a parabola with a free-slip top
+- **perturbation_intensity**: amplitude of the random noise (default 0: none)
 
-#### 4. Laminar
+#### 3. Uniform
 ```yaml
-type: "laminar"
+type: "uniform"
 ```
-- Uniform velocity U = U_bulk
-- Primarily for testing
+- u = U_bulk, with the same optional noise
+
+#### 4. Interpolate
+```yaml
+type: "interpolate"
+field_file: "results/fields.npz"
+```
+- A saved field from another grid or box, regridded; time starts at 0
+- The most reliable start: transition from the others takes O(100) time units and may fail
 
 ### Reproducibility
 
 - **seed** (int, optional): seeds the random perturbation added by the
-  `parabolic`/`uniform` initializers. Without it the draw comes from PyTorch's
+  `vortices`, `parabolic` and `uniform` initializers. Without it the draw comes from PyTorch's
   global generator and a fresh start is **not** repeatable run to run. Ignored
   when restarting or interpolating, since those take the field from a file.
 

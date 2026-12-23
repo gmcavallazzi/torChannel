@@ -6,8 +6,8 @@
 #
 # Starts from a Re_tau = 180 closed-channel field in a box twice as long and wide:
 # squeezing it by 2 puts the streaks at their natural spacing in wall units for this
-# Re_tau. Any turbulent closed channel will do. Do NOT start from type: vortices --
-# it has no streamwise variation and the flow stays laminar-like for ever.
+# Re_tau. Any turbulent closed channel will do. type: vortices is not a
+# reliable start here: with weak noise the flow can stay laminar-like.
 #
 #   torchannel-run examples/les_re395/config.yaml --no-stats --t-max 150
 #   python scripts/check_stationarity.py results_les395_wale       # settled?
