@@ -45,7 +45,7 @@ The local GPU (NVIDIA GB10) cannot NVRTC-compile the legacy TorchScript fuser, s
 
 **fp64 is the wall on this GPU**: measured 0.18 TFLOP/s fp64 against 7.2 fp32 (a factor 40), with 273 GB/s of memory. Most fp64 stencils are therefore ARITHMETIC-bound, not memory-bound (the fused RHS kernel: 120 ms in fp64, 9.5 ms in fp32, whatever the tile): cut operations per point (shared fluxes, no divisions) before tuning memory access.
 
-`CC=gcc` is needed even without `TORCHANNEL_COMPILE`: the Triton Thomas kernels (`tridiag.py`) build a launcher stub with `$CC`, and the HPC SDK's `nvc` rejects its flags. Never write a Python number into a CUDA tensor in the time loop (`x[0] = 0.0`, `torch.as_tensor(dt, device=cuda)`): it is a blocking copy that stalls the CPU until the GPU drains — use `fill_()`/`zero_()` on a persistent tensor (see `docs/PROFILING_GB10.md`).
+`CC=gcc` is needed even without `TORCHANNEL_COMPILE`: the Triton Thomas kernels (`tridiag.py`) build a launcher stub with `$CC`, and the HPC SDK's `nvc` rejects its flags. Never write a Python number into a CUDA tensor in the time loop (`x[0] = 0.0`, `torch.as_tensor(dt, device=cuda)`): it is a blocking copy that stalls the CPU until the GPU drains — use `fill_()`/`zero_()` on a persistent tensor.
 
 ## Architecture
 

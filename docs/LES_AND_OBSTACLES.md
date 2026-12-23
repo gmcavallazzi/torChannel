@@ -20,7 +20,7 @@ no wall damping. Smagorinsky is undamped and wrong at walls; it is there as a ba
 
 - **nu_t in fp32.** On the GB10 fp64 is 1/64 of fp32 and the model algebra is
   flop-bound: WALE took 376 ms per step at 576x432x230 in fp64, 12 ms in fp32,
-  with nu_t within 1e-6. `model_dtype: float64` restores the old behaviour.
+  with nu_t within 1e-6. `model_dtype: float64` computes it in fp64.
 - **Wall-resolved only.** There is no wall model: keep `dz+ ~ 1` at the wall.
   `nu_t` is exactly zero on every wall, so wall stress stays purely molecular.
 - **Time step.** The term is explicit and adds a viscous limit, applied when

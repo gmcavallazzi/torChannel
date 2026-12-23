@@ -19,6 +19,7 @@ matlab/
 
 # Job scripts of this machine
 /slurm/
+/docs/PROFILING_GB10.md
 
 # Local figures (untracked by design)
 figures_local/

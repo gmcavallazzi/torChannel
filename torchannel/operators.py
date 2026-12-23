@@ -377,7 +377,7 @@ def _z_laplacian(kind: str, nz: int, dz_c: torch.Tensor, dz_f: torch.Tensor,
     l0 = -(lm + lp)
     if kind != 'w':
         # in-place tensor ops, never `x[0] = 0.0`: a Python number written into a
-        # CUDA tensor is a blocking copy (docs/PROFILING_GB10.md)
+        # CUDA tensor is a blocking copy
         l0[0:1] -= lm[0:1]
         lm[0:1].zero_()
         if top_wall_bc_type == 'neumann':

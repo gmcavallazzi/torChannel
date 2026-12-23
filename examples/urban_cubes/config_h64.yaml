@@ -16,8 +16,7 @@
 #   torchannel-run examples/urban_cubes/config_h64.yaml
 #   continue:  torchannel-run examples/urban_cubes/config_h64.yaml --continue --t-max 200
 #
-# About 160 ms per step on the GB10 (docs/PROFILING_GB10.md) and dt about half of
-# h/32's: roughly 400 s of wall time per h/u_tau, so t_max 105 is about 12 h.
+# dt is about half of h/32's, on 8 times the cells.
 
 grid: {nx: 256, ny: 256, nz: 256}    # 64 cells per cube edge
 
