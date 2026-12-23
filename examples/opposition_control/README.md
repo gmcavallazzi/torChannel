@@ -8,10 +8,9 @@ The control law is Choi, Moin & Kim (1994):
 
 > v_wall(x, z) = −v(x, y_d, z)
 
-— oppose the wall-normal velocity sensed at a detection plane y_d. At
-y_d⁺ ≈ 10–15 this gives **~20–25 % drag reduction** at Re_τ = 180, which makes
-the example self-validating: if the API is wired up correctly, you get a
-published number back.
+— oppose the wall-normal velocity sensed at a detection plane y_d. In
+the literature this gives **~20–25 % drag reduction** at Re_τ = 180 with y_d⁺ ≈ 10–15,
+the number to compare a long run with.
 
 ## Run
 

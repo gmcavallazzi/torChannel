@@ -11,7 +11,7 @@ version: 0.1.0
 abstract: >-
   A single-GPU direct numerical simulation code for incompressible turbulent
   channel flow, implemented in Python/PyTorch. Second-order staggered finite
-  volumes, IMEX time integration with implicit wall-normal diffusion, and an
+  differences, AB2 or RK3 time integration with implicit wall-normal diffusion, and an
   FFT-based pressure projection. Includes an RKPM immersed-boundary method for
   rigid filamentous canopies.
 keywords:

@@ -99,7 +99,7 @@ def main():
         v0, v1 = np.percentile(sl, 0.5), np.percentile(sl, 99.5)
         p = ax.pcolormesh(x, y, sl.T, shading=shade, cmap=cmap, vmin=v0, vmax=v1)
         ax.set_xlabel(r'$x/H$'); ax.set_ylabel(r'$y/H$')
-        ax.set_title(lbl + rf' at $z/H={zc[k]:.3f}$ ({tag})')
+        ax.set_title(lbl + rf' at $z/H={zc[k]:.3f}$' + (f' ({tag})' if args.h > 0 else ''))
         ax.set_aspect('equal')
         add_cb(fig, ax, p)
 

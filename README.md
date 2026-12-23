@@ -3,11 +3,12 @@
 **GPU-accelerated DNS and LES of turbulent channel flow, written in PyTorch.**
 
 torChannel solves the incompressible Navier–Stokes equations on a staggered grid
-with a second-order finite-volume discretisation, AB2 or RK3 time stepping with implicit
-wall-normal diffusion, and an FFT-based pressure projection. It runs on a single GPU and is written entirely in
-Python — every field is a `torch.Tensor` and every operator is a tensor op, so the
-solver can be read, modified, and driven from a Python loop rather than only run as
-a batch job.
+with second-order central finite differences in conservative form, AB2 or RK3 time
+stepping with implicit wall-normal diffusion, and an FFT-based pressure projection. It
+runs on a single GPU and is written entirely in Python: every field is a `torch.Tensor`,
+and the operators are PyTorch code with Triton kernels for the most expensive ones on the
+GPU. The solver can be read, modified, and driven from a Python loop rather than only run
+as a batch job.
 
 Beyond the plane channel it has wall-resolved LES, grid-aligned obstacles such as
 urban cubes, and an RKPM immersed-boundary method for rigid filamentous canopies
@@ -29,8 +30,8 @@ for _ in range(400):
     print(info["drag_reduction"])
 ```
 
-See [`examples/opposition_control/`](examples/opposition_control/), which
-reproduces the ~20–25 % drag reduction of Choi, Moin & Kim (1994).
+See [`examples/opposition_control/`](examples/opposition_control/), the opposition control
+of Choi, Moin & Kim (1994). It needs a turbulent start field (see [Run](#run)).
 `env.to_gym()` adapts it to `gymnasium` for RL libraries.
 
 ---
@@ -43,36 +44,41 @@ cd torChannel
 pip install -e ".[plot]"        # add ,test for pytest
 ```
 
-Requires Python ≥ 3.9 and PyTorch ≥ 1.10. The core solver needs only `torch`,
+Requires Python ≥ 3.9; the optional speed layers need PyTorch 2. The core solver needs only `torch`,
 `numpy` and `pyyaml`; `[plot]` adds `matplotlib`, `scipy` and `scikit-image` for
 post-processing.
 
 ## Run
 
 ```bash
-torchannel-run examples/re180_open/config.yaml
+torchannel-run examples/quickstart/config.yaml | tee run.log
 ```
 
-or equivalently `python main.py examples/re180_open/config.yaml`. The bundled
-example is a Re_τ = 180 open channel on 192×192×128 — see
-[`examples/re180_open/README.md`](examples/re180_open/README.md), which also
-documents how to build its initial field.
+or equivalently `python main.py examples/quickstart/config.yaml`. It is a small closed
+channel that needs no input file and also runs on a CPU, to check the installation. It is
+too coarse and too short to give turbulence statistics.
+
+The other examples are real cases, and they start from a turbulent field that is too large
+to ship. [`examples/re180_open/README.md`](examples/re180_open/README.md) describes the
+Re_τ = 180 open channel on 192×192×128 and how to convert a CaNS field for it. Any
+developed channel field saved by torChannel also works, from a different grid or box too,
+with `initialization.type: interpolate`.
 
 Post-process:
 
 ```bash
 # Statistics, overlaid on published DNS
-python plot_statistics.py results_re180_open/turbulence_stats.npz \
-    --config examples/re180_open/config.yaml --reference mkm180
+python plot_statistics.py results_quickstart/turbulence_stats.npz \
+    --config examples/quickstart/config.yaml --reference mkm180
 
 # From a mid-run checkpoint instead of the final file
-python plot_statistics.py results_re180_open/turbulence_stats_state.npz \
-    --checkpoint --config examples/re180_open/config.yaml
+python plot_statistics.py results_quickstart/turbulence_stats_state.npz \
+    --checkpoint --config examples/quickstart/config.yaml
 
 # Fields, timeseries, snapshots. --config gives nu and delta, hence Re_tau
-python post_process.py results_re180_open/fields.npz --config examples/re180_open/config.yaml
+python post_process.py results_quickstart/fields.npz --config examples/quickstart/config.yaml
 python scripts/plot_timeseries.py run.log          # the solver's saved stdout
-python scripts/plot_snapshot.py results_re180_open/fields.npz
+python scripts/plot_snapshot.py results_quickstart/fields.npz --h 0 --z-cuts 0.08 0.9
 ```
 
 Has the run settled, and when? `python scripts/check_stationarity.py <results folder>`
@@ -91,8 +97,9 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | | |
 |---|---|
 | Equations | Incompressible Navier–Stokes, constant density, constant viscosity |
+| Space discretisation | Second-order central finite differences on a staggered grid, conservative form |
 | Geometry | Plane channel, optionally with grid-aligned solid obstacles (cubes, boxes, height maps). Periodic in x and y; walls in z |
-| Turbulence | DNS by default; wall-resolved LES with WALE, Vreman or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
+| Turbulence | DNS by default; wall-resolved LES with WALE, Vreman, Smagorinsky (undamped, a baseline) or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
 | Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time; `FE` for testing. Obstacles, canopy and control need `AB2` |
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
@@ -102,7 +109,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Immersed boundary | Rigid filamentous canopies (RKPM direct forcing) — see [`docs/CANOPY.md`](docs/CANOPY.md) |
 | Control | Steppable environment with wall blowing/suction; optional `gymnasium` adapter — see [`torchannel/control.py`](torchannel/control.py) |
 | Precision | `compute.precision: float64` (default, the reference path), `mixed`, or `float32` |
-| Statistics | Mean profile, Reynolds stresses ⟨u'u'⟩ ⟨v'v'⟩ ⟨w'w'⟩ ⟨u'w'⟩, third moments, canopy drag profile, 2D premultiplied spectra at arbitrary heights. Accumulated as running sums, so restarts lose nothing |
+| Statistics | Mean profile, Reynolds stresses ⟨u'u'⟩ ⟨v'v'⟩ ⟨w'w'⟩ ⟨u'w'⟩, third moments of u and w, canopy drag profile, 2D spectra at chosen heights; with obstacles, 3-D time means split into Reynolds and dispersive stresses. Accumulated as running sums, so restarts lose nothing |
 
 **Not supported.** Backpropagation *through* the solver (in-place ops, CUDA-graph
 capture and preallocated buffers all fight autograd — the control environment is
@@ -129,7 +136,8 @@ Closed channel at the bulk Reynolds number of Moser, Kim & Mansour (1999), 4π �
 | w′⁺ peak | 0.833 | 0.829 | 0.836 |
 | −⟨u′w′⟩⁺ peak | 0.724 | 0.720 | 0.723 |
 
-`AB2` gives the same profiles at 192 × 192 (u′⁺ peak 2.570): the low u′ there comes from the
+Averaged over 200 h/U_b (384 × 384) and 75 h/U_b (192 × 192), h being the half height, and
+over both walls. `AB2` gives the same profiles at 192 × 192 (u′⁺ peak 2.570): the low u′ there comes from the
 x-y resolution, not the time scheme. The configurations are in
 [`examples/re180_closed/`](examples/re180_closed/).
 
@@ -156,11 +164,11 @@ Two caveats that belong on any figure you produce:
   they agree near the wall; the difference toward the centreline is physical, not
   an error — a free-slip top suppresses motions that cross a closed channel's
   centreline.
-- The bundled example is seeded from a CaNS field in a different box, so
-  comparison against that baseline is **statistical, not like-for-like**.
+- The Re_τ = 180 open channel starts from a CaNS field in a different box, so
+  comparison against that CaNS run is **statistical, not like-for-like**.
 
-**Not validated yet.** Two comparisons are still in progress, so treat these parts as
-tested but not validated: the canopy against Monti et al. (2022), with
+**Not validated yet.** Treat these parts as tested but not validated: opposition control
+against Choi, Moin & Kim (1994), whose drag reduction is about 20–25 %; the canopy against Monti et al. (2022), with
 [`examples/canopy_monti/config_paper.yaml`](examples/canopy_monti/config_paper.yaml)
 and `scripts/compare_monti.py`, and the urban cubes at 64 cells per cube edge against
 Coceal et al., with [`examples/urban_cubes/`](examples/urban_cubes/).
@@ -194,12 +202,9 @@ size and precision for channel DNS, channel LES and urban LES.
 
 `compute.precision` selects the working precision. `float64` is the default and
 the reference path; `mixed` keeps the pressure solve in float64 (its z-operator
-is ill-conditioned at the largest scales) while running the fields and momentum
+is ill-conditioned at the largest scales; `solver.poisson: diagonal` is safe in float32) while running the fields and momentum
 kernels in float32; `float32` runs everything reduced. Statistics accumulators,
 grid metrics and the bulk-velocity controller stay float64 in every mode.
-
-Reduced precision halves the memory of the fields, so roughly 1.26× the linear resolution
-fits on the same card.
 
 ### GPU notes (GB10 / sm_121)
 
@@ -215,8 +220,8 @@ CC=gcc PYTORCH_JIT=0 TORCHANNEL_COMPILE=1 TORCHANNEL_POISSON_CUDAGRAPH=1 \
 
 - `TORCHANNEL_COMPILE=1` — torch.compile (Inductor/Triton) on the hot kernels
 - `TORCHANNEL_POISSON_CUDAGRAPH=1` — CUDA-graph capture of the FFT-Poisson solve
-- `CC=gcc` — the tridiagonal solver is built with Triton, which rejects `nvc`. If the
-  build fails the solver warns once and uses a slower one
+- `CC=gcc` — the Triton kernels need a C compiler, and `nvc` does not work. If their build
+  fails, the solver warns and uses slower PyTorch code
 
 A CUDA-capability warning at startup on this card is expected and harmless.
 

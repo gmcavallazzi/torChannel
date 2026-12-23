@@ -98,6 +98,9 @@ def main():
         raise SystemExit('no data parsed')
 
     t = data['time']
+    canopy = bool(np.isfinite(data['Fx']).any())
+    if not canopy:                       # plain channel: the references are the canopy's
+        u_in_eq = forcing_eq = Fx_eq = None
 
     def add_ref(ax, series, val, color, label, force=False):
         """Reference line only if it doesn't wreck the axis: the axes always
@@ -138,8 +141,8 @@ def main():
         add_ref(ax_ut, data['u_tau'], 0.5 * u_in_eq, 'C2',
                 r'est.\ eq.$/2$', force=True)
         ax_ut.legend(loc='best', fontsize=9)
-    ax_ut.set_ylabel(r'$u_{\tau,\mathrm{bed}}$')
-    ax_ut.set_title(r'bed friction velocity')
+    ax_ut.set_ylabel(r'$u_{\tau,\mathrm{bed}}$' if canopy else r'$u_\tau$')
+    ax_ut.set_title(r'bed friction velocity' if canopy else r'friction velocity')
 
     ax_f.plot(t, data['forcing'], 'k-', lw=1, label=r'forcing $-\partial P/\partial x$')
     if forcing_eq is not None:
@@ -147,24 +150,30 @@ def main():
                 r'eq.\ $u_{\tau,out}^2/H$')
     ax_f.set_ylabel(r'forcing')
     ax_f.legend(loc='upper left', fontsize=9)
-    ax_fx = ax_f.twinx()
-    ax_fx.plot(t, data['Fx'], 'C3-', lw=1, label=r'canopy $F_x$')
-    if Fx_eq is not None:
-        add_ref(ax_fx, data['Fx'], Fx_eq, 'C3', r'est.\ eq.\ $F_x$')
-    ax_fx.set_ylabel(r'canopy $F_x$', color='C3')
-    ax_fx.tick_params(axis='y', colors='C3')
-    ax_fx.legend(loc='lower right', fontsize=9)
-    ax_f.set_title(r'driving vs canopy drag')
+    if canopy:
+        ax_fx = ax_f.twinx()
+        ax_fx.plot(t, data['Fx'], 'C3-', lw=1, label=r'canopy $F_x$')
+        if Fx_eq is not None:
+            add_ref(ax_fx, data['Fx'], Fx_eq, 'C3', r'est.\ eq.\ $F_x$')
+        ax_fx.set_ylabel(r'canopy $F_x$', color='C3')
+        ax_fx.tick_params(axis='y', colors='C3')
+        ax_fx.legend(loc='lower right', fontsize=9)
+    ax_f.set_title(r'driving vs canopy drag' if canopy else r'driving force')
     ax_f.set_xlabel(r'$t\, U_b/H$')
 
-    ax_tip.plot(t, data['u_tau_tip'], 'k-', lw=1)
-    if args.target_re_tau > 0:
-        if add_ref(ax_tip, data['u_tau_tip'], args.target_re_tau / args.Re * args.H,
-                   'C0', rf'$Re_{{\tau,out}}={args.target_re_tau:.0f}$'):
-            ax_tip.legend(loc='best', fontsize=9)
-    ax_tip.set_ylabel(r'$u_{\tau,\mathrm{tip}}$')
-    ax_tip.set_title(r'tip friction velocity (momentum balance)')
-    ax_tip.set_xlabel(r'$t\, U_b/H$')
+    if canopy:
+        ax_tip.plot(t, data['u_tau_tip'], 'k-', lw=1)
+        if args.target_re_tau > 0:
+            if add_ref(ax_tip, data['u_tau_tip'], args.target_re_tau / args.Re * args.H,
+                       'C0', rf'$Re_{{\tau,out}}={args.target_re_tau:.0f}$'):
+                ax_tip.legend(loc='best', fontsize=9)
+        ax_tip.set_ylabel(r'$u_{\tau,\mathrm{tip}}$')
+        ax_tip.set_title(r'tip friction velocity (momentum balance)')
+        ax_tip.set_xlabel(r'$t\, U_b/H$')
+    else:
+        ax_tip.set_visible(False)
+        ax_ut.set_xlabel(r'$t\, U_b/H$')
+        ax_ut.tick_params(labelbottom=True)
 
     for ax in (ax_dt, ax_ut, ax_f, ax_tip):
         ax.grid(alpha=0.3)

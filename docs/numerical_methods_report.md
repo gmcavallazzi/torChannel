@@ -56,7 +56,7 @@ The code uses a **Staggered Grid (Arakawa C-grid)** arrangement:
 
 #### **Wall-Normal Direction ($z$)**
 - **Grid**: Non-uniform (stretched) grid generated via a hyperbolic tangent mapping (verified in `utils.py`). This clusters points near the walls to resolve the boundary layer.
-- **Method**: Finite Volume / Finite Difference on a non-uniform grid.
+- **Method**: Central finite differences in conservative form on a non-uniform grid.
 - **Approximation**:
   The diffusion operator is discretized as:
   $$ \frac{\partial^2 u}{\partial z^2} \approx \frac{1}{\Delta z_{cell}} \left( \frac{u_{k+1}-u_k}{\Delta z_{right}} - \frac{u_k-u_{k-1}}{\Delta z_{left}} \right) $$
