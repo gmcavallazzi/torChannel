@@ -104,3 +104,7 @@ slurm-*.out
 # Configuration backups
 config.yaml.bak
 *.yaml.bak
+
+# timings written by scripts/speedtest.py and benchmarks/
+speedtest.jsonl
+compare.jsonl

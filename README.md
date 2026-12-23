@@ -216,7 +216,7 @@ torChannel is 1.36 to 1.50 times faster in `float64` and 1.07 to 1.11 times in `
 At Re_τ = 180, after 100 steps from the same field, the velocities of the two codes differ
 by less than 7 × 10⁻⁶ rms. The largest grid does not fit in 10 GB in `float64`; CaNS has no `mixed`
 precision. This is one GPU model, on which `float64` arithmetic is slow: the ratios may
-differ on others. Conditions, raw data and how to repeat it are in
+differ on others. Conditions, raw data and scripts are in
 [`benchmarks/cans_rtx3080/`](benchmarks/cans_rtx3080/).
 
 To measure your GPU:
@@ -229,8 +229,9 @@ python scripts/speedtest.py re180 --scheme RK3 --precision float64 float32 mixed
 It downloads the start fields, times steps of four real cases (9 to 157 million points)
 and adds the results to `speedtest.jsonl`. `--stages` adds the time of each part of a step.
 
-An `RK3` step has three substeps, each with its own pressure solve: it costs about three
-times an `AB2` step and allows a larger time step. [`scripts/bench/`](scripts/bench/) measures the cost against grid
+An `RK3` step has three substeps, each with its own pressure solve, and allows a larger
+time step than `AB2`. On the first grid an `AB2` step takes 15.8 ms in `float64`, 6.8 in
+`float32` and 9.9 in `mixed`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
 size and precision for channel DNS, channel LES and urban LES.
 
 `compute.precision` selects the working precision. `float64` is the default and

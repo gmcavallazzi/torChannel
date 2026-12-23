@@ -17,6 +17,14 @@ Milliseconds per step, and how many times faster torChannel is:
 `mixed` solves the pressure in `float64` and the rest in `float32`; CaNS has no equivalent.
 512 × 512 × 256 does not fit in 10 GB in `float64`.
 
+torChannel's `AB2` scheme has one pressure solve per step instead of three. On 192 × 192 × 256,
+in milliseconds per step:
+
+| scheme | `float64` | `float32` | `mixed` |
+|---|---:|---:|---:|
+| `AB2` | 15.8 | 6.8 | 9.9 |
+| `RK3` | 46.7 | 19.5 | 28.7 |
+
 ## Conditions
 
 | | torChannel | CaNS |
@@ -25,6 +33,7 @@ Milliseconds per step, and how many times faster torChannel is:
 | Grid in z | `gamma` | `gtype = 1`, `gr = 2 gamma`: faces agree to 2.2 × 10⁻¹⁶ (1.5 × 10⁻⁷ with 200 points, where CaNS rounds to single precision) |
 | Flow rate | constant, bulk velocity 1 | same |
 | Time step | fixed | same value |
+| Start field | interpolated onto the grid | the same field; in the first case, resampled in x and y by itself |
 | Divergence and CFL checks, statistics, output | none while timing | same |
 | Time per step | median of 5 blocks, after a warm-up | median of 279 steps (first case) or 49 |
 | Software | PyTorch 2.16.0, CUDA 13.4 | nvhpc 26.11, `-O3 -fast`, `is_impdiff_1d = T` |
@@ -65,21 +74,30 @@ may differ on a data-centre GPU.
 
 ## Repeat
 
-| Re_τ | grid | box | 1/ν | `gamma` | `gr` | time step | start field |
-|---:|---|---|---:|---:|---:|---:|---|
-| 180 | 192 × 192 × 256 | 4π × 2π × 2 | 2792.8 | 1.6 | 3.2 | 0.005947767726429623 | `re180` |
-| 395 | 384 × 256 × 200 | 7.7772 × 3.2405 × 2 | 6881.75 | 2.6 | 5.2 | 0.0029135914457900976 | `re395` |
-| 180 | 384 × 384 × 256 | 4π × 2π × 2 | 2792.8 | 1.6 | 3.2 | 0.004659491199998862 | `re180` |
-| 180 | 512 × 512 × 256 | 4π × 2π × 2 | 2792.8 | 1.6 | 3.2 | 0.003972140588053909 | `re180` |
-
-torChannel, first row (it downloads the start field and finds the same time step):
-
 ```bash
-python scripts/speedtest.py re180 --scheme RK3 --precision float64 float32 mixed
+pip install -e .
+python benchmarks/cans_rtx3080/compare.py --all --cans64 ~/CaNS --cans32 ~/CaNS_single
 ```
 
-CaNS: build it with `GPU=1`, and `SINGLE_PRECISION=1` for `float32`. Turn a torChannel field on the
-same grid into its restart files with `scripts/npz_to_cans.py` (they are in double precision), set the
-values above in `input.nml` with `dt_f` for the time step and `is_timing = T`, and take the
-median of the step times that it prints.
-[`scripts/bench/cans/make_case.py`](../../scripts/bench/cans/make_case.py) has a complete `input.nml`.
+`--cans64` and `--cans32` are two copies of CaNS, both built with `GPU=1` in `build.conf` and the
+second also with `SINGLE_PRECISION=1` (its libraries included). Without them the script times
+torChannel only. Load the NVIDIA HPC SDK module first, so that `mpirun` and the libraries of CaNS
+are found.
+
+| file | |
+|---|---|
+| [`cases.json`](cases.json) | grid, box, Reynolds number, stretching, time step and start field of each case |
+| [`compare.py`](compare.py) | runs both codes, one at a time, and compares times and velocities |
+| [`torchannel_case.py`](torchannel_case.py) | the torChannel part: start field, steps, timing |
+| [`results.json`](results.json) | the measurements above |
+
+The script downloads the start fields from [Zenodo](https://doi.org/10.5281/zenodo.22099568),
+writes torChannel's as CaNS restart files, and fills in CaNS's own `src/input.nml`. It works with
+versions of CaNS that keep one restart file per field (`fld_u.bin`, ...). It is a tidied version
+of the scripts used for these measurements, and gives both codes the same start field in every case.
+
+The `AB2` times:
+
+```bash
+python scripts/speedtest.py re180 --scheme AB2 --precision float64 float32 mixed
+```

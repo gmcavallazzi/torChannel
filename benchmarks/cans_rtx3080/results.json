@@ -109,6 +109,92 @@
    "power_w": "308.82"
   }
  ],
+ "torchannel_ab2": [
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 691.0621205237433,
+   "date": "2026-12-23 16:57",
+   "case": "re180",
+   "precision": "float64",
+   "scheme": "AB2",
+   "peak_loading_gb": 1.711344128,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767726429623,
+   "steps": 925,
+   "ms_per_step": 15.776019767567838,
+   "spread_percent": 0.6776687207988675,
+   "ns_per_point": 1.6716872074940827,
+   "first_step_s": 0.039475059999858786,
+   "peak_memory_gb": 1.119931904,
+   "fused": true,
+   "clock_mhz": "1965",
+   "power_w": "249.58"
+  },
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 691.0621205237433,
+   "date": "2026-12-23 16:57",
+   "case": "re180",
+   "precision": "float32",
+   "scheme": "AB2",
+   "peak_loading_gb": 1.039926784,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767805991468,
+   "steps": 2000,
+   "ms_per_step": 6.779224765000436,
+   "spread_percent": 0.07555074773133284,
+   "ns_per_point": 0.7183525048362346,
+   "first_step_s": 0.07038281600034679,
+   "peak_memory_gb": 0.73397248,
+   "fused": true,
+   "clock_mhz": "1965",
+   "power_w": "292.70"
+  },
+  {
+   "gpu": "NVIDIA GeForce RTX 3080",
+   "memory_gb": 10.354753536,
+   "torch": "2.16.0+cu134",
+   "cuda": "13.4",
+   "driver": "580.196.07",
+   "bandwidth_gb_s": 691.0621205237433,
+   "date": "2026-12-23 16:57",
+   "case": "re180",
+   "precision": "mixed",
+   "scheme": "AB2",
+   "peak_loading_gb": 1.039927808,
+   "grid": [
+    192,
+    192,
+    256
+   ],
+   "dt": 0.005947767805991468,
+   "steps": 1510,
+   "ms_per_step": 9.87977435099479,
+   "spread_percent": 0.2666930899279381,
+   "ns_per_point": 1.0468985611592176,
+   "first_step_s": 0.010877303000597749,
+   "peak_memory_gb": 0.771521024,
+   "fused": true,
+   "clock_mhz": "1950",
+   "power_w": "265.95"
+  }
+ ],
  "cans_rk3": [
   {
    "code": "CaNS",
