@@ -59,7 +59,7 @@ CASES = {
     "re912": ("closed channel, DNS", (768, 640, 320), "re912", "re180_closed/config.yaml",
               {"grid": {"nx": 768, "ny": 640, "nz": 320}, "domain": {"Lx": 2 * PI, "Ly": PI},
                "flow": {"Re": 18000.0, "Re_tau": 912.0, "gamma": 2.6}},
-              (45.0, 30.0)),
+              (28.4, 17.1)),
 }
 MARGIN_GB = 1.0                                # CUDA context, FFT work areas, fragmentation
 S.save_flow_fields = lambda *args, **kwargs: None      # no copy of the start field on disk
