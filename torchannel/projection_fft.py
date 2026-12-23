@@ -2,6 +2,7 @@ import torch
 
 from torchannel import _jit
 
+from torchannel.stencils import copy_
 from torchannel.tridiag import sweep_, sweep_factors
 
 
@@ -116,8 +117,8 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     workspace_p = torch.zeros(nx+2, ny+2, nz+2, device=device)
 
     data.update(tri_a=tri_a, tri_b=tri_b, tri_c=tri_c, workspace_p=workspace_p)
-    # Factors along z with the modes' native layout (z contiguous): the solve runs
-    # in place on the transformed field, without transposing it (tridiag.sweep_).
+    # Factors along z: the solve runs in place on the transformed field, without
+    # transposing it (tridiag.sweep_).
     # The lower diagonal is the same for every mode.
     #
     # The modes are laid out (nx//2+1, ny, nz): real-to-complex along x, then complex
@@ -133,7 +134,9 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     b_xy[0, 0, 0] = 1.0                                   # pin the (0, 0) mode, as above
     c_xy[0, 0, 0] = 0.0
     ip, up = sweep_factors(tri_a[0, 0].expand_as(b_xy), b_xy, c_xy)
-    data.update(lower=tri_a[0, 0].contiguous(), ip=ip.contiguous(), up=up.contiguous())
+    # In memory like the modes: the last transform leaves y contiguous, then x, then z.
+    like_modes = lambda t: t.permute(2, 0, 1).contiguous().permute(1, 2, 0)
+    data.update(lower=tri_a[0, 0].contiguous(), ip=like_modes(ip), up=like_modes(up))
     return data
 
 
@@ -185,8 +188,8 @@ def solve_poisson_fft(div, fft_data):
         p_interior = (modes.reshape(nz, -1).T @ fft_data['from_modes']).reshape(nx, ny, nz)
     else:
         # Transforms in x, y on the field as it is (nx, ny, nz), complex modes
-        # (nx//2+1, ny, nz); the z systems are solved in place along the contiguous
-        # z (transposing to z first cost two full copies, a quarter of the solve).
+        # (nx//2+1, ny, nz); the z systems are solved in place. Each transform leaves
+        # its own direction contiguous in memory: y in the modes, x in the result.
         # Two 1-D transforms, real-to-complex along x first: 55 ms in fp64 at
         # 576 x 432 x 230 on the GB10, against 75 for rfft2 in either order.
         p_hat = torch.fft.fft(torch.fft.rfft(div, dim=0), dim=1)
@@ -197,8 +200,8 @@ def solve_poisson_fft(div, fft_data):
     # Every entry is rewritten below, the ghosts from the interior: no zero_() needed.
     p = fft_data['workspace_p']
 
-    # Fill interior
-    p[1:nx+1, 1:ny+1, 1:nz+1] = p_interior
+    # Fill interior: from x contiguous to z contiguous, so a transpose
+    copy_(p_interior, p[1:nx+1, 1:ny+1, 1:nz+1])
 
     # Periodic BC in x (plain slices, not list-fancy-indexing: the latter builds
     # host index tensors, which break CUDA-graph capture of this solve).

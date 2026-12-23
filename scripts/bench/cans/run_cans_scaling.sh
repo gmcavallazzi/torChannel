@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SIZES=${SIZES:-"32 48 64 96 128 192 256 384 512"}
 
 source /etc/profile 2>/dev/null || true
-module load nvhpc/26.1
+module load ${NVHPC:-nvhpc/26.1}                # NVHPC=nvhpc/26.11 for another version
 export LD_LIBRARY_PATH=$CANS/dependencies/cuDecomp/build/lib:$LD_LIBRARY_PATH
 
 for n in $SIZES; do

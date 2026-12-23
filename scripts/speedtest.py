@@ -314,7 +314,8 @@ def main():
     if not cases:
         sys.exit("Nothing to run")
 
-    info = {"gpu": gpu.name, "memory_gb": gpu.total_memory / 1e9, "torch": torch.__version__,
+    info = {"gpu": gpu.name, "gpu_uuid": str(getattr(gpu, "uuid", "")) or None,
+            "memory_gb": gpu.total_memory / 1e9, "torch": torch.__version__,
             "cuda": torch.version.cuda, "driver": (nvidia_smi("driver_version") or [None])[0],
             "bandwidth_gb_s": bandwidth(), "date": time.strftime("%Y-%m-%d %H:%M")}
     print(f"\n{info['gpu']}, {info['bandwidth_gb_s']:.0f} GB/s measured, "

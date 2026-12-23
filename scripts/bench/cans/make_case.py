@@ -51,7 +51,7 @@ cudecomp_h_comm_backend = 0, cudecomp_is_h_enable_nccl = T, cudecomp_is_h_enable
 
 &numerics
 is_impdiff = T, is_impdiff_1d = T
-is_poisson_pcr_tdma = F
+{poisson_option} = F
 /
 
 &other_options
@@ -75,6 +75,16 @@ def dt_from_results(bench_dir, n):
     raise SystemExit(f'no channel-dns fp64 row for {n}^3 in {bench_dir}/results.jsonl')
 
 
+def poisson_option(cans):
+    """The switch of the distributed tridiagonal solve, renamed in newer versions of CaNS."""
+    try:
+        with open(os.path.join(cans, 'src', 'param.f90')) as f:
+            old = 'is_poisson_pcr_tdma' in f.read()
+    except OSError:
+        old = False
+    return 'is_poisson_pcr_tdma' if old else 'is_poisson_dtdma'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('n', type=int)
@@ -87,7 +97,8 @@ def main():
     dt = a.dt if a.dt else dt_from_results(a.results, a.n)
     os.makedirs(os.path.join(a.out, 'data'), exist_ok=True)
     with open(os.path.join(a.out, 'input.nml'), 'w') as f:
-        f.write(TEMPLATE.format(n=a.n, lx=2 * math.pi, ly=math.pi, dt=dt, steps=a.steps))
+        f.write(TEMPLATE.format(n=a.n, lx=2 * math.pi, ly=math.pi, dt=dt, steps=a.steps,
+                                poisson_option=poisson_option(a.cans)))
     exe = os.path.join(a.out, 'cans')
     if not os.path.exists(exe):
         os.symlink(os.path.join(a.cans, 'run', 'cans'), exe)

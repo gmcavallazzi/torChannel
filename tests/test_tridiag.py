@@ -160,7 +160,7 @@ def test_sweep_reference_matches_dense_lu(n):
 @pytest.mark.gpu
 @CUDA
 @pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-13), (torch.float32, 1e-5)])
-@pytest.mark.parametrize("n", [1, 2, 5, 33, 230])     # partial last tiles of four levels
+@pytest.mark.parametrize("n", [1, 2, 5, 33, 230])     # partial last tiles
 def test_triton_sweep_matches_reference(dtype, tol, n):
     """The Triton sweep against its torch reference: a stencil on a strided view of a
     ghosted field (rows 0 and n+1 read, not written), and complex per-column systems."""
@@ -204,3 +204,22 @@ def test_triton_sweep_matches_reference(dtype, tol, n):
         tridiag._triton_failed = False
     zg = torch.view_as_real(z)            # complex abs() needs NVRTC, absent on the GB10
     assert torch.allclose(zg, zr, atol=tol * zr.abs().max(), rtol=0)
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("dtype,tol", [(torch.complex128, 1e-13), (torch.complex64, 1e-5)])
+def test_triton_sweep_on_the_layout_of_the_modes(dtype, tol):
+    """Modes with y contiguous (as the FFTs leave them), factors in that layout or not."""
+    real = torch.float64 if dtype == torch.complex128 else torch.float32
+    a, b, c = _diag_dominant((37, 5), 33, real, "cuda")
+    a = a[0, 0].clone()
+    ip, up = tridiag.sweep_factors(a.expand(37, 5, 33), b, c)
+    turn = lambda t: t.permute(2, 0, 1).contiguous().permute(1, 2, 0)
+    z = torch.randn(37, 5, 33, dtype=dtype, device="cuda")
+    want = z.cpu()
+    tridiag.sweep_(want, a.cpu(), ip.cpu(), up.cpu())
+    for f in ((ip, up), (turn(ip), turn(up))):
+        got = turn(z)
+        tridiag.sweep_(got, a, *f)
+        assert torch.allclose(got.cpu(), want, atol=tol * want.abs().max(), rtol=0)

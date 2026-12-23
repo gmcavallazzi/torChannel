@@ -203,16 +203,16 @@ data. `tests/diagnostics/` holds standalone scripts that pytest does not collect
 Milliseconds per step on one NVIDIA GB10, closed channel at Re_τ = 180, 192 × 192 × 256
 (9.4 million points), without output or statistics:
 
-| scheme | `float64` | `mixed` |
-|---|---:|---:|
-| `AB2` | 53 | 35 |
-| `RK3` | 156 | 102 |
+| scheme | `float64` | `mixed` | `float32` |
+|---|---:|---:|---:|
+| `AB2` | 48 | 30 | 18 |
+| `RK3` | 143 | 89 | 52 |
 
 To measure another GPU:
 
 ```bash
 python scripts/speedtest.py                               # shows what fits in its memory, and asks
-python scripts/speedtest.py re180 --scheme AB2 RK3        # the table above
+python scripts/speedtest.py re180 --scheme AB2 RK3 --precision float64 mixed float32   # the table above
 ```
 
 It downloads the start fields, times steps of four real cases (9 to 157 million points)

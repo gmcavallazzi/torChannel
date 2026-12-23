@@ -1,9 +1,11 @@
-"""Convert a CaNS checkpoint (fld.bin + grid.out) to a torChannel/slChannel
+"""Convert a CaNS checkpoint (fld_u.bin, fld_v.bin, fld_w.bin, fld_p.bin + grid.out) to a torChannel/slChannel
 fields.npz, for use as `initialization: {type: interpolate, field_file: ...}`.
 
 CaNS conventions (verified against CaNS_DRL/run0_theory_big):
-  fld.bin  : raw float64, Fortran order, u(n1,n2,n3), v, w, p back-to-back,
-             then time and istep as two trailing float64 scalars.
+  fld_u.bin: raw float64, Fortran order, u(n1,n2,n3), then time and istep as two
+             trailing float64 scalars; the same for v, w and p. Older versions of
+             CaNS write one fld.bin, u, v, w, p back-to-back and then the scalars:
+             it is read when it exists.
   grid.out : 5 columns per z-entry (possibly line-wrapped): junk, z_f, z_c,
              dz-, dz-; entries k = 0..n3+1 (ghosts included).
   Staggering is MAC, identical to torChannel: u at (x_f, y_c, z_c),
@@ -30,7 +32,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('data_dir', help='CaNS data directory (contains grid.out)')
     ap.add_argument('out', help='output .npz path')
-    ap.add_argument('--fld', default='fld.bin', help='field file, relative to data_dir')
+    ap.add_argument('--fld', default='fld.bin', help='field file, relative to data_dir; if there is none of that '
+                         'name, one file per field: fld_u.bin, ...')
     ap.add_argument('--Lx', type=float, required=True)
     ap.add_argument('--Ly', type=float, required=True)
     ap.add_argument('--nu', type=float, required=True,
@@ -51,7 +54,15 @@ def main():
     assert abs(z_c[0] + z_c[1]) < 1e-12, "bottom ghost center is not mirrored"
 
     # ---- fields ----------------------------------------------------------
-    raw = np.fromfile(os.path.join(args.data_dir, args.fld), dtype=np.float64)
+    path = os.path.join(args.data_dir, args.fld)
+    if os.path.exists(path):
+        raw = np.fromfile(path, dtype=np.float64)
+    else:
+        root, ext = os.path.splitext(path)
+        parts = [np.fromfile(f'{root}_{c}{ext}', dtype=np.float64) for c in 'uvwp']
+        if len({(p.size, p[-2], p[-1]) for p in parts}) != 1:
+            sys.exit("the four field files differ in size, time or step")
+        raw = np.concatenate([p[:-2] for p in parts] + [parts[0][-2:]])
     n12 = raw.size - 2
     if n12 % 4 != 0 or n12 % n3 != 0:
         sys.exit(f"unexpected fld size {raw.size}")
@@ -78,12 +89,15 @@ def main():
     w[1:n1 + 1, 1:n2 + 1, 1:n3] = cw[:, :, :n3 - 1]   # cw k=n3 is the top face (0)
     p[1:n1 + 1, 1:n2 + 1, 1:n3 + 1] = cp
 
-    # periodic ghosts in x, y
+    # periodic ghosts in x, y; along its own direction u (v) has a ghost at 0 only,
+    # its last plane is a physical face
     for f in (u, v, w, p):
-        f[0] = f[-2] if f.shape[0] == n1 + 2 else f[-1]
-        f[-1] = f[1]
-        f[:, 0] = f[:, -2] if f.shape[1] == n2 + 2 else f[:, -1]
-        f[:, -1] = f[:, 1]
+        f[0] = f[n1]
+        f[:, 0] = f[:, n2]
+        if f.shape[0] == n1 + 2:
+            f[-1] = f[1]
+        if f.shape[1] == n2 + 2:
+            f[:, -1] = f[:, 1]
     # z ghosts: no-slip bottom, free-slip top (this case), w=0 at walls
     u[:, :, 0] = -u[:, :, 1]
     v[:, :, 0] = -v[:, :, 1]

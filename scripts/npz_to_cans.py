@@ -1,14 +1,14 @@
-"""Convert a torChannel fields.npz into a CaNS restart file (fld.bin).
+"""Convert a torChannel fields.npz into CaNS restart files.
 
 The inverse of scripts/cans_to_npz.py, so that CaNS can be started from a
 converged torChannel field instead of spinning up from scratch. Both codes use
 the same MAC staggering, so no interpolation is involved -- this is a pure
 layout change (drop ghosts, Fortran order, append the two trailing scalars).
 
-CaNS restart layout, from src/load.f90:
-    good = (product(ng)*4 + 2) * sizeof(real64)
-i.e. u, v, w, p each ng(1)*ng(2)*ng(3) reals in Fortran order with NO halo,
-back to back, then time and istep as two more reals.
+CaNS restart layout, from src/load.f90: one file per field, fld_u.bin, fld_v.bin,
+fld_w.bin and fld_p.bin, each with ng(1)*ng(2)*ng(3) reals in Fortran order and NO
+halo, then time and istep as two more reals. Older versions of CaNS read a single
+fld.bin, the four fields back to back and then the two scalars: --single-file.
 
 INDEXING. Both codes put u at (x_face, y_centre, z_centre), v at
 (x_centre, y_face, z_centre), w at (x_centre, y_centre, z_face), and in both
@@ -22,7 +22,7 @@ four fields map from the same torChannel interior slice
                                        so k = nz is the top wall (w = 0)
     CaNS p(i,j,k) = tc_p[i, j, k]
 
-THE GRID IS NOT STORED IN fld.bin -- CaNS rebuilds it from input.nml. The
+THE GRID IS NOT STORED IN THESE FILES -- CaNS rebuilds it from input.nml. The
 caller is responsible for matching it. For torChannel's 'symmetric' tanh grid
 this is exact rather than approximate:
 
@@ -35,6 +35,7 @@ gamma=1.6). This script checks that identity and refuses to write if it fails.
 Usage:
     python scripts/npz_to_cans.py results_re180_closed/fields_final.npz \\
         <cans_run_dir>/data/fld.bin --gamma 1.6
+(writes data/fld_u.bin and so on)
 """
 
 import argparse
@@ -53,7 +54,9 @@ def cans_grid(nz, Lz, gr):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("npz")
-    ap.add_argument("out", help="destination fld.bin")
+    ap.add_argument("out", help="destination, e.g. data/fld.bin: the field names are added")
+    ap.add_argument("--single-file", action="store_true",
+                    help="all fields in one file, for older versions of CaNS")
     ap.add_argument("--gamma", type=float, default=None,
                     help="torChannel stretching parameter; if given, verifies "
                          "that CaNS gr = 2*gamma reproduces the same grid")
@@ -91,16 +94,21 @@ def main(argv=None):
         sys.exit(f"w at the top wall is {top:.3e}, not 0 -- z indexing is off")
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
-    with open(a.out, "wb") as fh:
-        for f in fields:
-            f.flatten(order="F").tofile(fh)
-        np.array([a.time, float(a.istep)], dtype=np.float64).tofile(fh)
-
-    expect = (nx * ny * nz * 4 + 2) * 8
-    got = os.path.getsize(a.out)
-    print(f"  wrote {a.out}: {got} bytes (CaNS expects {expect}) "
-          f"{'OK' if got == expect else 'SIZE MISMATCH'}")
-    return 0 if got == expect else 1
+    root, ext = os.path.splitext(a.out)
+    files = ({a.out: fields} if a.single_file
+             else {f"{root}_{name}{ext}": [f] for name, f in zip("uvwp", fields)})
+    ok = True
+    for path, content in files.items():
+        with open(path, "wb") as fh:
+            for f in content:
+                f.flatten(order="F").tofile(fh)
+            np.array([a.time, float(a.istep)], dtype=np.float64).tofile(fh)
+        expect = (nx * ny * nz * len(content) + 2) * 8
+        got = os.path.getsize(path)
+        ok &= got == expect
+        print(f"  wrote {path}: {got} bytes (CaNS expects {expect}) "
+              f"{'OK' if got == expect else 'SIZE MISMATCH'}")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

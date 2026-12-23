@@ -61,3 +61,16 @@ def test_fused_projection_matches_project_velocity(n):
     assert stencils.project_(*got, p, dt, nx, ny, nz, 0.3, 0.2, 1.0 / dz_c)
     for g, r in zip(got, ref):
         assert torch.allclose(g, r, atol=1e-14, rtol=0)
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_copy_between_layouts(dtype):
+    """x contiguous -> interior of a ghosted z-contiguous field; ghosts untouched."""
+    src = torch.randn(5, 70, 19, dtype=dtype, device="cuda").permute(2, 0, 1)
+    dst = torch.full((21, 7, 72), 7.0, dtype=dtype, device="cuda")
+    want = dst.clone()
+    want[1:-1, 1:-1, 1:-1] = src
+    stencils.copy_(src, dst[1:-1, 1:-1, 1:-1])
+    assert not tridiag._triton_failed and torch.equal(dst, want)

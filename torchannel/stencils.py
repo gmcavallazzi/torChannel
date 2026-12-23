@@ -12,6 +12,7 @@
 * `divergence_`: div u into a given (nx, ny, nz) buffer (the Poisson solve's input).
 * `project_update_`: u <- u - grad phi (+ a uniform shift of u), and p <- p + phi/dt
   over the whole ghosted array: the end of a projection in one pass.
+* `copy_`: a copy between memory layouts (a transpose), in tiles.
 
 Layout: z contiguous, one program per (x index, tile of BJ y x BK z). Neighbours
 come through the caches. The periodic seam (u[nx+1] == u[1], v[:, ny+1] == v[:, 1],
@@ -243,6 +244,28 @@ if _HAVE_TRITON:
         tl.store(pu, tl.load(pu, mask=m) - gx, mask=m)
         tl.store(pv, tl.load(pv, mask=m) - gy, mask=m)
         tl.store(pw, tl.load(pw, mask=mw) - gz, mask=mw)
+
+
+    @triton.jit
+    def _copy_kernel(a, b, as0, as1, as2, bs0, bs1, bs2, NX, NZ, B: tl.constexpr):
+        # x-z tiles: whole cache lines on both sides, whichever of the two is contiguous
+        i = tl.program_id(0) * B + tl.arange(0, B)
+        k = tl.program_id(1) * B + tl.arange(0, B)
+        j = tl.program_id(2)
+        m = (i < NX)[:, None] & (k < NZ)[None, :]
+        v = tl.load(a + i[:, None] * as0 + j * as1 + k[None, :] * as2, mask=m)
+        tl.store(b + i[:, None] * bs0 + j * bs1 + k[None, :] * bs2, v, mask=m)
+
+
+def copy_(src, dst):
+    """dst <- src, 3-D real arrays of any strides. PyTorch's own copy walks along dst
+    and takes one element per cache line of a src contiguous in x: 2-3 times slower."""
+    nx, ny, nz = src.shape
+    if not (use_thomas(src) and src.dtype == dst.dtype and src.shape == dst.shape
+            and _launch(_copy_kernel, (triton.cdiv(nx, 16), triton.cdiv(nz, 16), ny),
+                        src, dst, *src.stride(), *dst.stride(), nx, nz, B=16, num_warps=4)):
+        dst.copy_(src)
+    return dst
 
 
 _CONSTANTS = {}
