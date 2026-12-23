@@ -219,19 +219,25 @@ precision. This is one GPU model, on which `float64` arithmetic is slow: the rat
 differ on others. Conditions, raw data and scripts are in
 [`benchmarks/cans_rtx3080/`](benchmarks/cans_rtx3080/).
 
+Both time schemes of torChannel on the first grid, in milliseconds per step:
+
+| scheme | `float64` | `mixed` | `float32` |
+|---|---:|---:|---:|
+| `AB2` | 15.8 | 9.9 | 6.8 |
+| `RK3` | 46.7 | 28.7 | 19.5 |
+
 To measure your GPU:
 
 ```bash
 python scripts/speedtest.py                        # shows what fits in its memory, and asks
-python scripts/speedtest.py re180 --scheme RK3 --precision float64 float32 mixed     # first row
+python scripts/speedtest.py re180 --scheme AB2 RK3 --precision float64 mixed float32   # the table above
 ```
 
 It downloads the start fields, times steps of four real cases (9 to 157 million points)
 and adds the results to `speedtest.jsonl`. `--stages` adds the time of each part of a step.
 
 An `RK3` step has three substeps, each with its own pressure solve, and allows a larger
-time step than `AB2`. On the first grid an `AB2` step takes 15.8 ms in `float64`, 6.8 in
-`float32` and 9.9 in `mixed`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
+time step than `AB2`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
 size and precision for channel DNS, channel LES and urban LES.
 
 `compute.precision` selects the working precision. `float64` is the default and
