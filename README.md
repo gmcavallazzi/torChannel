@@ -196,6 +196,16 @@ Milliseconds per step on one NVIDIA GB10, closed channel at Re_τ = 180, 192 × 
 | `AB2` | 53 | 35 |
 | `RK3` | 156 | 102 |
 
+To measure another GPU:
+
+```bash
+python scripts/speedtest.py                               # shows what fits in its memory, and asks
+python scripts/speedtest.py re180 --scheme AB2 RK3        # the table above
+```
+
+It downloads the start fields, times steps of four real cases (9 to 157 million points)
+and adds the results to `speedtest.jsonl`. `--stages` adds the time of each part of a step.
+
 An `RK3` step has three substeps, each with its own pressure solve, and allows a larger
 time step than `AB2`. [`scripts/bench/`](scripts/bench/) measures the cost against grid
 size and precision for channel DNS, channel LES and urban LES.
