@@ -288,6 +288,11 @@ class ChannelFlow:
         # every n_snapshot steps, keep a fields_t<time>.npz besides the rolling
         # fields.npz checkpoint; 0 = never
         self.n_snapshot = out.get('n_snapshot', 0)
+        # every t_movie of time, the scalars alone up to movie_zmax: movie_t<time>.npz,
+        # small enough to write often (films), not something to restart from
+        self.t_movie = float(out.get('t_movie', 0.0))
+        self.movie_zmax = out.get('movie_zmax')
+        self._next_movie = None
         os.makedirs(self.results_folder, exist_ok=True)
         if self.slabs.size > 1:     # what torchannel.merge needs to know
             mine = self.slabs.part((self.nx_all, self.ny_all)[self.slabs.axis])
@@ -1335,6 +1340,8 @@ class ChannelFlow:
                 name = f'fields_t{self.time:09.3f}.npz'
                 self._save_fields(name)
                 print(f"  [Snapshot] Saved {name}", flush=True)
+            if self.t_movie > 0 and self.scalars and self.time >= self._movie_due():
+                self._save_movie()
             if printing:
                 self._print_row(diag)
 
@@ -1436,6 +1443,24 @@ class ChannelFlow:
             scalar.accumulate(self.u, self.v, self.w)
 
     # ------------------------------------------------------------------- output
+
+    def _movie_due(self):
+        if self._next_movie is None:                # the first one at once
+            self._next_movie = self.time
+        return self._next_movie
+
+    def _save_movie(self):
+        """The scalars as they are in the field files (with their ghosts), the levels up
+        to movie_zmax and one more. Written under another name first: whoever watches
+        the folder never sees half a file."""
+        top = self.nz if self.movie_zmax is None else min(
+            self.nz, int((self.z_c[1:-1] <= float(self.movie_zmax)).sum()) + 1)
+        path = os.path.join(self.results_folder, f'movie_t{self.time:09.3f}.npz')
+        np.savez(path + '.part.npz', time=self.time, step=self.current_step, Lx=self.Lx, Ly=self.Ly,
+                 z_c=self.z_c[:top + 2].cpu().numpy(), z_f=self.z_f[:top + 1].cpu().numpy(),
+                 **{scalar.key: scalar.c[:, :, :top + 2].cpu().numpy() for scalar in self.scalars})
+        os.replace(path + '.part.npz', path)
+        self._next_movie = (math.floor(self.time / self.t_movie + 1e-9) + 1) * self.t_movie
 
     def _save_fields(self, name):
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,

@@ -700,6 +700,18 @@ output:
   - Typical values: 1000-10000
   - Smaller → more frequent checkpoints but larger storage
 
+- **n_snapshot** (integer, default 0): keep a `fields_t<time>.npz` every that many steps,
+  besides the rolling checkpoint. A whole field file each time: for a few pictures.
+
+- **t_movie** (float, default 0) and **movie_zmax**: every `t_movie` of TIME, at the start
+  too, write `movie_t<time>.npz` with the scalars alone (`c`, `c_<name>`, with their ghosts
+  as in the field files), the levels up to `movie_zmax` and one more, `z_c`, `z_f` and the
+  time. For films: on a city of 47 million cells a frame is 0.25 GB instead of 1.2 GB, and
+  costs a tenth of a second. A file appears under its name only when it is complete, so
+  a program can draw and delete them while the run goes. Not something to restart from;
+  on several processes each writes its slab, and `python -m torchannel.merge <folder>
+  movie_t<time>.npz` joins one.
+
 ### Output Files
 
 Created in `results_folder/`:

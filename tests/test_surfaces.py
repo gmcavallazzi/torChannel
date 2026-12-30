@@ -450,6 +450,24 @@ def test_the_time_series_has_the_flux_of_each_entry(tmp_path):
         assert series["c_hold"] == pytest.approx(-given / fluid, rel=0.02)
 
 
+def test_movie_files_hold_the_scalars_up_to_a_height(tmp_path):
+    """output.t_movie: a file with the scalars alone at the start and then every 0.02
+    of time, cut above movie_zmax, with the time and the levels that go with it."""
+    import glob, os
+    flow = ChannelFlow(_heated(tmp_path, {"output": {"t_movie": 0.02, "movie_zmax": 0.5},
+                                          "time": {"dt": 0.005, "n_steps": 9}}))
+    flow.run_simulation()
+    files = sorted(glob.glob(os.path.join(flow.results_folder, "movie_t*.npz")))
+    assert [os.path.basename(f) for f in files] == ["movie_t00000.005.npz", "movie_t00000.020.npz", "movie_t00000.040.npz"]
+    assert not glob.glob(os.path.join(flow.results_folder, "*.part.npz"))
+    with np.load(files[-1]) as a, np.load(os.path.join(flow.results_folder, "fields_final.npz")) as whole:
+        levels = int((whole["z_c"][1:-1] <= 0.5).sum()) + 1
+        assert a["c"].shape == whole["c"].shape[:2] + (levels + 2,)
+        assert np.array_equal(a["z_c"], whole["z_c"][:levels + 2]) and float(a["time"]) == pytest.approx(0.04)
+        assert set(a.files) == {"time", "step", "Lx", "Ly", "z_c", "z_f", "c"}
+        assert np.abs(a["c"]).max() > 0 and a["c"].shape[2] < whole["c"].shape[2]
+
+
 def test_named_scalars_have_their_own_columns(tmp_path):
     from test_scalar import _two
     surfaces = [{"name": "roof", "faces": "roof", "type": "flux", "flux": 0.3}]
