@@ -547,10 +547,11 @@ def save_flow_slices(u, v, w, z_c, Lx, Ly, results_folder, step_name):
     filepath = os.path.join(results_folder, f'flow_slices_{step_name}.png')
     fig.savefig(filepath, dpi=100)
 
-def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, results_folder, filename='fields.npz'):
+def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, results_folder, filename='fields.npz', extra=None):
     """
     Save flow fields to npz file (silent, no screen output).
     Intended to be overwritten during simulation for quick inspection.
+    `extra`: more fields to store, by name (the scalar).
     """
     import torch
     filepath = os.path.join(results_folder, filename)
@@ -577,7 +578,8 @@ def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, r
              step=step,
              time=time,
              u_tau=u_tau_val,
-             forcing=forcing_val)
+             forcing=forcing_val,
+             **{name: f.cpu().numpy() for name, f in (extra or {}).items()})
 
 def load_flow_fields(filepath, device='cpu'):
     """

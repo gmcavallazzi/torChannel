@@ -1,0 +1,121 @@
+"""A passive scalar at the cell centres.
+
+    dc/dt = -div(u c) + alpha lap(c),    alpha = nu / Sc
+
+Second-order central fluxes on the staggered grid: each face carries the mean of
+the two cells it separates times its own velocity, so the volume integral of c
+changes only by what crosses the walls. Advection and ALL the diffusion are
+explicit and advance with AB2 (Euler on the first step); `diffusive_dt` is the
+limit that the explicit z-diffusion puts on the time step.
+
+Periodic in x and y. At each wall either the value or the gradient dc/dz is
+given, through the ghost cell.
+
+First step of the scalar transport: plain channel and AB2 only (no obstacles,
+canopy or LES yet), and the scalar does not act on the flow.
+
+Config::
+
+    scalar:
+      enabled: true
+      Sc: 1.0                                   # nu / alpha
+      initial: 0.0                              # uniform starting value
+      bottom: {type: dirichlet, value: 1.0}     # dirichlet (value) | neumann (dc/dz)
+      top:    {type: neumann, value: 0.0}       # the default at both walls
+"""
+
+import numpy as np
+import torch
+
+
+class Scalar:
+
+    def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu, device, dtype=torch.float64):
+        self.nx, self.ny, self.nz = nx, ny, nz
+        self.dx, self.dy = dx, dy
+        self.alpha = nu / float(cfg.get('Sc', 1.0))
+        self.bc = []
+        for side in ('bottom', 'top'):
+            wall = cfg.get(side, {})
+            kind = wall.get('type', 'neumann')
+            if kind not in ('dirichlet', 'neumann'):
+                raise ValueError(f"Unknown scalar.{side}.type: {kind!r} (dirichlet or neumann)")
+            self.bc.append((kind, float(wall.get('value', 0.0))))
+
+        # reciprocal spacings in the compute dtype: the kernels only multiply
+        self._idx, self._idy = 1.0 / dx, 1.0 / dy
+        self._idz_c = (1.0 / dz_c).to(dtype).view(1, 1, -1)     # nz+1 faces, walls included
+        self._idz_f = (1.0 / dz_f).to(dtype).view(1, 1, -1)     # nz cells
+        self._dz_ghost = (float(dz_c[0]), float(dz_c[-1]))      # ghost centre to first centre
+        self._vol = (dx * dy * dz_f).to(torch.float64).view(1, 1, -1)
+        rate = 4.0 * self.alpha * (1.0 / dx ** 2 + 1.0 / dy ** 2 + 1.0 / float(dz_f.min()) ** 2)
+        self._diffusive_rate = rate
+
+        self.c = torch.full((nx + 2, ny + 2, nz + 2), float(cfg.get('initial', 0.0)),
+                            device=device, dtype=dtype)
+        self._rhs_prev = None       # AB2 history
+        self.apply_bc()
+
+    def apply_bc(self):
+        """Ghost cells: periodic in x and y, value or gradient at the two walls."""
+        c = self.c
+        c[0] = c[-2];        c[-1] = c[1]
+        c[:, 0] = c[:, -2];  c[:, -1] = c[:, 1]
+        (kind_b, val_b), (kind_t, val_t) = self.bc
+        if kind_b == 'dirichlet':
+            c[:, :, 0] = 2.0 * val_b - c[:, :, 1]
+        else:
+            c[:, :, 0] = c[:, :, 1] - val_b * self._dz_ghost[0]
+        if kind_t == 'dirichlet':
+            c[:, :, -1] = 2.0 * val_t - c[:, :, -2]
+        else:
+            c[:, :, -1] = c[:, :, -2] + val_t * self._dz_ghost[1]
+
+    def rhs(self, u, v, w):
+        """-div(u c) + alpha lap(c) at the cell centres; the ghosts of c must be current."""
+        nx, ny, nz = self.nx, self.ny, self.nz
+        c, a = self.c, self.alpha
+        I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+        # advective minus diffusive flux at every face of the interior cells
+        lo, hi = c[:-1, J, K], c[1:, J, K]
+        fx = 0.5 * (lo + hi) * u[:, J, K] - (a * self._idx) * (hi - lo)
+        lo, hi = c[I, :-1, K], c[I, 1:, K]
+        fy = 0.5 * (lo + hi) * v[I, :, K] - (a * self._idy) * (hi - lo)
+        lo, hi = c[I, J, :-1], c[I, J, 1:]
+        fz = 0.5 * (lo + hi) * w[I, J, :] - a * self._idz_c * (hi - lo)
+        return ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
+                + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
+
+    def step(self, u, v, w, dt):
+        """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity given."""
+        rhs = self.rhs(u, v, w)
+        inner = self.c[1:-1, 1:-1, 1:-1]
+        if self._rhs_prev is None:
+            inner.add_(rhs, alpha=dt)
+        else:
+            inner.add_(rhs, alpha=1.5 * dt).add_(self._rhs_prev, alpha=-0.5 * dt)
+        self._rhs_prev = rhs
+        self.apply_bc()
+
+    def diffusive_dt(self, safety=0.5):
+        """Largest stable dt of the explicit diffusion: AB2 is stable on the negative
+        real axis down to -1, and the Laplacian's largest eigenvalue is 4 sum(1/d^2)."""
+        return safety / self._diffusive_rate
+
+    def total(self):
+        """Volume integral of c."""
+        return float((self.c[1:-1, 1:-1, 1:-1].to(torch.float64) * self._vol).sum())
+
+    def load(self, path):
+        """Take c from a saved field file; False if the file has none."""
+        with np.load(path) as data:
+            if 'c' not in data:
+                return False
+            c = torch.tensor(data['c'], device=self.c.device).to(self.c.dtype)
+        if c.shape != self.c.shape:
+            raise ValueError(f"scalar in {path} has shape {tuple(c.shape)}, "
+                             f"expected {tuple(self.c.shape)}")
+        self.c.copy_(c)
+        self._rhs_prev = None
+        self.apply_bc()
+        return True

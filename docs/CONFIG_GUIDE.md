@@ -404,6 +404,27 @@ The `les:` and `obstacles:` sections, and `flow.pressure_gradient`, are describe
 
 ---
 
+## Scalar
+
+A passive scalar at the cell centres, carried by the flow and diffused with `nu / Sc`. It
+does not act on the flow.
+
+```yaml
+scalar:
+  enabled: true
+  Sc: 1.0                                   # nu / diffusivity (Schmidt or Prandtl number)
+  initial: 0.0                              # uniform starting value
+  bottom: {type: dirichlet, value: 1.0}     # dirichlet: the value at the wall
+  top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
+```
+
+So far it runs in the plain channel with `time.scheme: AB2`, not with obstacles, LES or the
+canopy. Advection is central and all the diffusion is explicit, so the scalar adds a limit
+to the time step (printed at start-up; an adaptive time step respects it). The field is
+stored as `c` in the field files and a restart takes it from there.
+
+---
+
 ## Compute Device
 
 Selects CPU or GPU, and the working precision.

@@ -365,8 +365,8 @@ class ChannelFlow:
         plot_grid(self.z_f, self.z_c, self.results_folder)
 
     def _build_models(self, config):
-        """The optional parts: obstacles, LES closure, canopy. None when disabled."""
-        self.obstacles = self.sgs = self.canopy = self.canopy_drag = None
+        """The optional parts: obstacles, LES closure, canopy, scalar. None when disabled."""
+        self.obstacles = self.sgs = self.canopy = self.canopy_drag = self.scalar = None
         on = {k: config.get(k, {}).get('enabled', False) for k in ('obstacles', 'les', 'canopy')}
         if on['obstacles'] and on['canopy']:
             raise ValueError("obstacles and canopy cannot both be enabled")
@@ -385,6 +385,8 @@ class ChannelFlow:
                                     self.top_wall_bc_type, self.obstacles)
         if on['canopy']:
             self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
+        if config.get('scalar', {}).get('enabled', False):
+            self._build_scalar(config['scalar'], [k for k, v in on.items() if v])
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -395,6 +397,21 @@ class ChannelFlow:
             self.delta = self.Lz                    # open channel: one wall
         else:
             self.delta = self.Lz / 2.0
+
+    def _build_scalar(self, cfg, others):
+        """The passive scalar: so far the plain channel with AB2 only."""
+        if others or self.time_scheme != 'AB2':
+            raise ValueError("scalar needs time.scheme: AB2 and cannot yet be combined with "
+                             "obstacles, les or canopy")
+        from torchannel.scalar import Scalar
+        self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy,
+                             self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype)
+        limit = self.scalar.diffusive_dt()
+        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, explicit diffusion, dt <= {limit:.3e}",
+              flush=True)
+        if self.dt > limit:
+            raise ValueError(f"time.dt = {self.dt:g} exceeds the limit of the scalar's explicit "
+                             f"diffusion, {limit:.3e}")
 
     def _build_canopy(self, cfg, z_transition):
         """Rigid canopy, RKPM direct-forcing IBM."""
@@ -424,6 +441,8 @@ class ChannelFlow:
         if restart:
             self.u, self.v, self.w, self.p, self.initial_step, self.time = initialize_flow_from_file(
                 field_file, device=self.device, reset_time=init.get('reset_time', False))
+            if self.scalar is not None and not self.scalar.load(field_file):
+                print("  no scalar in the field file: starting it from scalar.initial", flush=True)
         elif init['type'] == 'interpolate':
             if field_file is None:
                 raise ValueError("initialization.type 'interpolate' requires initialization.field_file")
@@ -737,6 +756,7 @@ class ChannelFlow:
         expected = {
             'u': self.dtype, 'v': self.dtype, 'w': self.dtype, 'p': self.dtype,
             'dz_f_c': self.dtype, 'dz_c_c': self.dtype,
+            'scalar.c': self.dtype, 'scalar._idz_c': self.dtype, 'scalar._idz_f': self.dtype,
             # Metrics, statistics and the canopy stay fp64 whatever the fields do.
             'dz_f': torch.float64, 'dz_c': torch.float64,
             'z_c': torch.float64, 'z_f': torch.float64,
@@ -745,7 +765,9 @@ class ChannelFlow:
             expected['sgs.nu_t'] = self.dtype
         bad = []
         for name, want in expected.items():
-            t = self.sgs.nu_t if name == 'sgs.nu_t' else getattr(self, name, None)
+            t = self
+            for part in name.split('.'):
+                t = getattr(t, part, None)
             if t is not None and torch.is_tensor(t) and t.dtype != want:
                 bad.append(f"{name}: {t.dtype} (expected {want})")
         if bad:
@@ -793,6 +815,8 @@ class ChannelFlow:
         # clamp: dt_min is a preference, stability is not.
         if self.sgs is not None:
             dt_new = min(dt_new, self.sgs.diffusive_dt())
+        if self.scalar is not None:
+            dt_new = min(dt_new, self.scalar.diffusive_dt())
 
         return dt_new
 
@@ -862,6 +886,8 @@ class ChannelFlow:
         dt_t = self._dt_t.fill_(dt)
         if self.obstacles is not None:
             return self._step_imex_obstacles(dt, dt_t)
+        if self.scalar is not None:
+            self.scalar.step(self.u, self.v, self.w, dt)    # with u^n, before it is advanced
         first = self.rhs_prev is None
         self._crank_nicolson_update(dt, dt_t, dt if first else 1.5 * dt, 0.0 if first else -0.5 * dt,
                                     slot='ab2_first' if first else 'ab2')
@@ -1279,7 +1305,8 @@ class ChannelFlow:
     def _save_fields(self, name):
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
                          self.Lx, self.Ly, self.current_step, self.time,
-                         float(self._u_tau()), float(self.forcing), self.results_folder, name)
+                         float(self._u_tau()), float(self.forcing), self.results_folder, name,
+                         extra=None if self.scalar is None else {'c': self.scalar.c})
 
     def _save_checkpoint(self, series):
         """Time series, rolling field checkpoint and the matching statistics state."""
