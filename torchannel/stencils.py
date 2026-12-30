@@ -192,6 +192,133 @@ if _HAVE_TRITON:
         tl.store(pw, tl.load(pw, mask=mw) - dt * gz, mask=mw)
 
     @triton.jit
+    def _half_slope(dm, dp, centred):
+        # monotonized-central limiter, as Scalar._face_values
+        size = tl.minimum(tl.minimum(tl.abs(dm), tl.abs(dp)), tl.abs(centred))
+        return tl.where(dm * dp > 0, tl.where(dp > 0, size, -size), 0.0)
+
+    @triton.jit
+    def _scalar_rhs_kernel(c, u, v, w, out, nut, fl, idzf, idzc, rz,
+                           cs0, cs1, us0, us1, vs0, vs1, ws0, ws1, os0, os1,
+                           ns0, ns1, fs0, fs1, nx, ny, nz, cst,
+                           BJ: tl.constexpr, BK: tl.constexpr, SCHEME: tl.constexpr,
+                           HAS_NUT: tl.constexpr, HAS_SOLID: tl.constexpr):
+        # out[i-1, j-1, k-1] = -div(u c) + div(D grad c) at cell (i, j, k), the operator
+        # of Scalar.rhs: the six face fluxes of each cell, each formed by both its cells.
+        # SCHEME: 0 central, 1 upwind, 2 limited. fl: 1 in fluid cells, ghosts included.
+        idx = tl.load(cst)
+        idy = tl.load(cst + 1)
+        alpha = tl.load(cst + 2)
+        hsct = tl.load(cst + 3)                                   # 0.5 / Sc_t
+        i = tl.program_id(0) + 1
+        j = tl.program_id(1) * BJ + 1 + tl.arange(0, BJ)
+        k = tl.program_id(2) * BK + 1 + tl.arange(0, BK)
+        m = (j <= ny)[:, None] & (k <= nz)[None, :]
+        im, ip, jm, jp, km, kp = i - 1, i + 1, j - 1, j + 1, k - 1, k + 1
+
+        cc = _ld(c, cs0, cs1, i, j, k, m)
+        cxm = _ld(c, cs0, cs1, im, j, k, m)
+        cxp = _ld(c, cs0, cs1, ip, j, k, m)
+        cym = _ld(c, cs0, cs1, i, jm, k, m)
+        cyp = _ld(c, cs0, cs1, i, jp, k, m)
+        czm = _ld(c, cs0, cs1, i, j, km, m)
+        czp = _ld(c, cs0, cs1, i, j, kp, m)
+        uxm = _ld(u, us0, us1, im, j, k, m)
+        uxp = _ld(u, us0, us1, i, j, k, m)
+        vym = _ld(v, vs0, vs1, i, jm, k, m)
+        vyp = _ld(v, vs0, vs1, i, j, k, m)
+        wzm = _ld(w, ws0, ws1, i, j, km, m)
+        wzp = _ld(w, ws0, ws1, i, j, k, m)
+        dxm, dxp, dym, dyp, dzm, dzp = cc - cxm, cxp - cc, cc - cym, cyp - cc, cc - czm, czp - cc
+
+        if HAS_SOLID:
+            fc = _ld(fl, fs0, fs1, i, j, k, m)
+            fxm = _ld(fl, fs0, fs1, im, j, k, m)
+            fxp = _ld(fl, fs0, fs1, ip, j, k, m)
+            fym = _ld(fl, fs0, fs1, i, jm, k, m)
+            fyp = _ld(fl, fs0, fs1, i, jp, k, m)
+            fzm = _ld(fl, fs0, fs1, i, j, km, m)
+            fzp = _ld(fl, fs0, fs1, i, j, kp, m)
+
+        # ---- the scalar that each face carries
+        if SCHEME == 0:
+            axm, axp = 0.5 * (cxm + cc), 0.5 * (cc + cxp)
+            aym, ayp = 0.5 * (cym + cc), 0.5 * (cc + cyp)
+            azm, azp = 0.5 * (czm + cc), 0.5 * (cc + czp)
+        elif SCHEME == 1:
+            axm, axp = tl.where(uxm > 0, cxm, cc), tl.where(uxp > 0, cc, cxp)
+            aym, ayp = tl.where(vym > 0, cym, cc), tl.where(vyp > 0, cc, cyp)
+            azm, azp = tl.where(wzm > 0, czm, cc), tl.where(wzp > 0, cc, czp)
+        else:
+            # two cells away: periodic in x and y (index 0 is the ghost of nx), and
+            # beyond the walls no slope
+            imm = tl.where(i >= 2, i - 2, nx - 1)
+            ipp = tl.where(i <= nx - 1, i + 2, 2)
+            jmm = tl.where(j >= 2, j - 2, ny - 1)
+            jpp = tl.where(j <= ny - 1, j + 2, 2)
+            low = (k >= 2)[None, :]                               # cell k-1 is interior
+            high = (k <= nz - 1)[None, :]                         # cell k+1 is interior
+            dxmm = cxm - _ld(c, cs0, cs1, imm, j, k, m)
+            dxpp = _ld(c, cs0, cs1, ipp, j, k, m) - cxp
+            dymm = cym - _ld(c, cs0, cs1, i, jmm, k, m)
+            dypp = _ld(c, cs0, cs1, i, jpp, k, m) - cyp
+            dzmm = czm - _ld(c, cs0, cs1, i, j, k - 2, m & low)
+            dzpp = _ld(c, cs0, cs1, i, j, k + 2, m & high) - czp
+            rm = tl.load(rz + k - 2, mask=(k >= 2) & (k <= nz), other=0.0)[None, :]
+            rc = tl.load(rz + k - 1, mask=k <= nz, other=0.0)[None, :]
+            rp = tl.load(rz + k, mask=k <= nz - 1, other=0.0)[None, :]
+            hxm = _half_slope(dxmm, dxm, 0.25 * (dxmm + dxm))
+            hxc = _half_slope(dxm, dxp, 0.25 * (dxm + dxp))
+            hxp = _half_slope(dxp, dxpp, 0.25 * (dxp + dxpp))
+            hym = _half_slope(dymm, dym, 0.25 * (dymm + dym))
+            hyc = _half_slope(dym, dyp, 0.25 * (dym + dyp))
+            hyp = _half_slope(dyp, dypp, 0.25 * (dyp + dypp))
+            hzm = tl.where(low, _half_slope(dzmm, dzm, rm * (dzmm + dzm)), 0.0)
+            hzc = _half_slope(dzm, dzp, rc * (dzm + dzp))
+            hzp = tl.where(high, _half_slope(dzp, dzpp, rp * (dzp + dzpp)), 0.0)
+            if HAS_SOLID:       # no slope in a cell that touches a solid along the direction
+                hxm *= _ld(fl, fs0, fs1, imm, j, k, m) * fxm * fc
+                hxc *= fxm * fc * fxp
+                hxp *= fc * fxp * _ld(fl, fs0, fs1, ipp, j, k, m)
+                hym *= _ld(fl, fs0, fs1, i, jmm, k, m) * fym * fc
+                hyc *= fym * fc * fyp
+                hyp *= fc * fyp * _ld(fl, fs0, fs1, i, jpp, k, m)
+                hzm *= _ld(fl, fs0, fs1, i, j, k - 2, m & low) * fzm * fc
+                hzc *= fzm * fc * fzp
+                hzp *= fc * fzp * _ld(fl, fs0, fs1, i, j, k + 2, m & high)
+            axm, axp = tl.where(uxm > 0, cxm + hxm, cc - hxc), tl.where(uxp > 0, cc + hxc, cxp - hxp)
+            aym, ayp = tl.where(vym > 0, cym + hym, cc - hyc), tl.where(vyp > 0, cc + hyc, cyp - hyp)
+            azm, azp = tl.where(wzm > 0, czm + hzm, cc - hzc), tl.where(wzp > 0, cc + hzc, czp - hzp)
+
+        # ---- advective minus diffusive flux
+        izm = tl.load(idzc + km, mask=k <= nz, other=0.0)[None, :]
+        izp = tl.load(idzc + k, mask=k <= nz, other=0.0)[None, :]
+        if HAS_NUT:
+            nc = alpha + hsct * _ld(nut, ns0, ns1, i, j, k, m)    # half of each face's diffusivity
+            kxm = nc + hsct * _ld(nut, ns0, ns1, im, j, k, m)
+            kxp = nc + hsct * _ld(nut, ns0, ns1, ip, j, k, m)
+            kym = nc + hsct * _ld(nut, ns0, ns1, i, jm, k, m)
+            kyp = nc + hsct * _ld(nut, ns0, ns1, i, jp, k, m)
+            kzm = nc + hsct * _ld(nut, ns0, ns1, i, j, km, m)
+            kzp = nc + hsct * _ld(nut, ns0, ns1, i, j, kp, m)
+            gxm, gxp = axm * uxm - kxm * idx * dxm, axp * uxp - kxp * idx * dxp
+            gym, gyp = aym * vym - kym * idy * dym, ayp * vyp - kyp * idy * dyp
+            gzm, gzp = azm * wzm - kzm * izm * dzm, azp * wzp - kzp * izp * dzp
+        else:
+            gxm, gxp = axm * uxm - alpha * idx * dxm, axp * uxp - alpha * idx * dxp
+            gym, gyp = aym * vym - alpha * idy * dym, ayp * vyp - alpha * idy * dyp
+            gzm, gzp = azm * wzm - alpha * izm * dzm, azp * wzp - alpha * izp * dzp
+        if HAS_SOLID:           # nothing crosses a face of a solid cell
+            gxm, gxp = gxm * fxm, gxp * fxp
+            gym, gyp = gym * fym, gyp * fyp
+            gzm, gzp = gzm * fzm, gzp * fzp
+        r = ((gxm - gxp) * idx + (gym - gyp) * idy
+             + (gzm - gzp) * tl.load(idzf + km, mask=k <= nz, other=0.0)[None, :])
+        if HAS_SOLID:
+            r = r * fc
+        tl.store(out + (i - 1) * os0 + (j[:, None] - 1) * os1 + (k[None, :] - 1), r, mask=m)
+
+    @triton.jit
     def _div_kernel(u, v, w, out, idzf,
                     us0, us1, vs0, vs1, ws0, ws1, os0, os1,
                     nx, ny, nz, cst,
@@ -321,6 +448,27 @@ def momentum_rhs_imex_(u, v, w, out, nx, ny, nz, dx, dy, idz_c, idz_f, nu,
                    *incr, pp, pp.stride(0), pp.stride(1), coef if coef is not None else idz_c,
                    BJ=bj, BK=bk, STORE_N=store_n, INCR=incr is not out, HAS_PREV=has_prev,
                    HAS_P=p is not None, ADD_F=add_f)
+
+
+def scalar_rhs_(c, u, v, w, out, nx, ny, nz, dx, dy, idz_c, idz_f, rz, alpha, sc_t, scheme,
+                nut=None, fluid=None) -> bool:
+    """out[:] = -div(u c) + div((alpha + nut / sc_t) grad c) at the cell centres, out:
+    (nx, ny, nz). scheme: 'central', 'upwind' or 'limited'. idz_c, idz_f, rz: 1-D, in
+    c's dtype. fluid: 1 in the fluid cells and 0 in the solid ones, shaped like c with
+    its ghosts filled (the walls' as 1). Returns False if the kernel cannot run."""
+    optional = [t for t in (nut, fluid) if t is not None]
+    if not (available(c, u, v, w, out, *optional) and tuple(out.shape) == (nx, ny, nz)):
+        return False
+    bj, bk = _tile(c)
+    pn, pf = (nut if nut is not None else c), (fluid if fluid is not None else c)
+    return _launch(_scalar_rhs_kernel, _grid(nx, ny, nz, bj, bk), c, u, v, w, out, pn, pf,
+                   idz_f, idz_c, rz,
+                   c.stride(0), c.stride(1), u.stride(0), u.stride(1), v.stride(0), v.stride(1),
+                   w.stride(0), w.stride(1), out.stride(0), out.stride(1),
+                   pn.stride(0), pn.stride(1), pf.stride(0), pf.stride(1), nx, ny, nz,
+                   _constants((1.0 / dx, 1.0 / dy, alpha, 0.5 / sc_t), c), BJ=bj, BK=bk,
+                   SCHEME=('central', 'upwind', 'limited').index(scheme),
+                   HAS_NUT=nut is not None, HAS_SOLID=fluid is not None)
 
 
 def project_(u, v, w, p, dt, nx, ny, nz, dx, dy, idz_c) -> bool:

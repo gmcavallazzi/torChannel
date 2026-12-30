@@ -78,6 +78,8 @@ import math
 import numpy as np
 import torch
 
+from torchannel import stencils
+
 
 class Scalar:
 
@@ -111,6 +113,8 @@ class Scalar:
         self.c = torch.full((nx + 2, ny + 2, nz + 2), float(cfg.get('initial', 0.0)),
                             device=device, dtype=dtype)
         self._rhs_prev = None       # AB2 history
+        self._buffers = [None, None]    # where the fused kernel writes the right-hand side
+        self._fluid_ghosted = None      # its copy of the fluid cells, shaped like c
         self._open = None           # per direction: 1 on the faces between two fluid cells
         self._fluid = None          # 1 in the fluid cells
         self._smooth = None         # per direction: 1 in the cells with two fluid neighbours
@@ -229,6 +233,39 @@ class Scalar:
     def rhs(self, u, v, w, nut=None):
         """-div(u c) + div((alpha + nut / Sc_t) grad c) at the cell centres; the ghosts
         of c, and of nut if given, must be current."""
+        rhs = self._rhs_fused(u, v, w, nut)
+        if rhs is None:
+            rhs = self._rhs_eager(u, v, w, nut)
+        for cells, rate in self._rates:
+            if self._fluid is None:
+                rhs[cells] += rate
+            else:
+                rhs[cells].add_(self._fluid[cells], alpha=rate)
+        return rhs
+
+    def _rhs_fused(self, u, v, w, nut):
+        """One Triton kernel, into a buffer of its own; None if it cannot run. Two
+        buffers alternate, so that the AB2 history is not overwritten."""
+        c = self.c
+        if not stencils.available(c, u, v, w):
+            return None
+        n = 0 if self._rhs_prev is not self._buffers[0] else 1
+        if self._buffers[n] is None:
+            self._buffers[n] = torch.empty(self.nx, self.ny, self.nz, dtype=c.dtype, device=c.device)
+        if self._fluid is not None and self._fluid_ghosted is None:
+            g = torch.nn.functional.pad(self._fluid, (1, 1, 1, 1, 1, 1), value=1.0)
+            g[0], g[-1] = g[-2].clone(), g[1].clone()
+            g[:, 0], g[:, -1] = g[:, -2].clone(), g[:, 1].clone()
+            self._fluid_ghosted = g.contiguous()
+        out = self._buffers[n]
+        ok = stencils.scalar_rhs_(c, u, v, w, out, self.nx, self.ny, self.nz, self.dx, self.dy,
+                                  self._idz_c.view(-1), self._idz_f.view(-1), self._rz.view(-1),
+                                  self.alpha, 1.0 / self._isct, self.scheme,
+                                  nut=nut, fluid=self._fluid_ghosted)
+        return out if ok else None
+
+    def _rhs_eager(self, u, v, w, nut):
+        """The same in PyTorch operations: the CPU path and the reference of the kernel."""
         nx, ny, nz = self.nx, self.ny, self.nz
         c, a = self.c, self.alpha
         I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
@@ -246,14 +283,8 @@ class Scalar:
         fz = cz * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
             fx, fy, fz = (f * m for f, m in zip((fx, fy, fz), self._open))
-        rhs = ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
-               + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
-        for cells, rate in self._rates:
-            if self._fluid is None:
-                rhs[cells] += rate
-            else:
-                rhs[cells].add_(self._fluid[cells], alpha=rate)
-        return rhs
+        return ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
+                + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
 
     def step(self, u, v, w, dt, nut=None):
         """One step with the velocity (and eddy viscosity) given, R being `rhs`:

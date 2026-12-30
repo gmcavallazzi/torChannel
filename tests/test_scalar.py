@@ -10,6 +10,7 @@ import yaml
 
 torch.set_default_dtype(torch.float64)
 
+from torchannel import tridiag
 from torchannel.scalar import Scalar
 from torchannel.solver import ChannelFlow, apply_bc_all
 from torchannel.utils import generate_grid
@@ -144,6 +145,39 @@ def test_the_limited_scheme_is_second_order_where_smooth_and_upwind_first():
     assert _sine_error("limited", 32) / _sine_error("limited", 64) > 3.0
     assert _sine_error("upwind", 32) / _sine_error("upwind", 64) == pytest.approx(2.0, rel=0.1)
     assert _sine_error("limited", 64) < 0.1 * _sine_error("upwind", 64)
+
+
+# ---- the fused kernel
+
+CUDA = pytest.mark.skipif(not (torch.cuda.is_available() and tridiag._HAVE_TRITON),
+                          reason="needs CUDA and Triton")
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-12), (torch.float32, 2e-4)])
+@pytest.mark.parametrize("n", [(7, 5, 9), (16, 8, 70), (4, 9, 3)])        # partial tiles, seams
+@pytest.mark.parametrize("scheme", ["central", "upwind", "limited"])
+@pytest.mark.parametrize("les,solids", [(False, False), (True, False), (False, True), (True, True)])
+def test_fused_rhs_matches_the_operators(dtype, tol, n, scheme, les, solids):
+    nx, ny, nz = n
+    g = torch.Generator().manual_seed(11)
+    r = lambda *shape: torch.rand(*shape, generator=g).to(dtype=dtype, device="cuda")
+    _, z_c, dz_f, dz_c = (t.to("cuda") for t in generate_grid(1.4, nz, 2.0, stretching_type="symmetric"))
+    solid = (r(nx, ny, nz) > 0.7) if solids else None
+    s = Scalar({"Sc": 0.7, "Sc_t": 0.8, "scheme": scheme,
+                "bottom": {"type": "dirichlet", "value": 1.0}, "top": {"type": "neumann", "value": -0.5}},
+               nx, ny, nz, 0.3, 0.2, z_c, dz_c, dz_f, 0.01, "cuda", dtype=dtype, solid=solid)
+    s.c[1:-1, 1:-1, 1:-1] = r(nx, ny, nz) * (1.0 if solid is None else (~solid).to(dtype))
+    s.apply_bc()
+    u, v, w = r(nx + 1, ny + 2, nz + 2) - 0.5, r(nx + 2, ny + 1, nz + 2) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
+    nut = 0.05 * r(nx + 2, ny + 2, nz + 2) if les else None
+    ref = s._rhs_eager(u, v, w, nut)
+    out = s._rhs_fused(u, v, w, nut)
+    assert out is not None, "the kernel did not run"
+    assert (out - ref).abs().max() <= tol * ref.abs().max()
+    if solid is not None:
+        assert float(out[solid].abs().max()) == 0.0
 
 
 # ---- sources
