@@ -865,7 +865,7 @@ Potential areas for development:
 1. **Higher-order methods**: 4th-order finite differences
 2. **Additional turbulence models**: LES capabilities
 3. **Spectral methods**: Chebyshev in z-direction
-4. **Multi-GPU**: Domain decomposition
+4. **Several GPUs**: statistics, the canopy and a wall velocity on slabs (see `parallel.py`); an MPI transport for clusters
 5. **Post-processing tools**: Vortex identification, structure detection
 6. **Boundary layers**: Additional geometries
 7. **Compressible flow**: Extension to compressible Navier-Stokes
