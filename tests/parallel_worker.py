@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import torch
 
+torch.set_default_dtype(torch.float64)
+
 from parallel_checks import check_all
 from torchannel.parallel import NCCL, from_environment
 

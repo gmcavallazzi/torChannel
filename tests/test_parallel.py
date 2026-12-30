@@ -17,6 +17,8 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+torch.set_default_dtype(torch.float64)
+
 import parallel_checks as checks
 from torchannel.parallel import Serial, Slabs, split
 

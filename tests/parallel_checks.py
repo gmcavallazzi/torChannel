@@ -78,8 +78,37 @@ def check_reduce(transport, device):
     assert slabs.largest(x.clone()).tolist() == [n, 1.0]
 
 
+def check_poisson(transport, axis, device, method, dtype=torch.float64, tol=1e-10):
+    """The pressure of this slab, ghost layers included, is that part of the pressure
+    that the single-GPU solver gives for the whole right-hand side."""
+    from torchannel.projection_fft import (initialize_fft_solver, initialize_slab_solver,
+                                           solve_poisson_fft, solve_poisson_slabs)
+    from torchannel.utils import generate_grid
+    slabs = Slabs(transport, axis)
+    nx, ny, nz, dx, dy = 12, 10, 9, 0.3, 0.2
+    _, _, dz_f, dz_c = (t.to(device) for t in generate_grid(1.4, nz, 2.0, stretching_type="symmetric"))
+    div = whole((nx, ny, nz), 5, torch.float64, device)
+    div -= (div * dz_f).sum() / (nx * ny * dz_f.sum())          # solvable: zero mean
+    div = div.to(dtype)
+    reference = solve_poisson_fft(div, initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f,
+                                                             method=method, dtype=dtype))
+    data = initialize_slab_solver(slabs, nx, ny, nz, dx, dy, dz_c, dz_f, method=method, dtype=dtype)
+    mine = slabs.part((nx, ny)[axis])
+    local = div.narrow(axis, mine.start, mine.stop - mine.start).contiguous()
+    expected = reference.narrow(axis, mine.start, mine.stop - mine.start + 2)
+    for _ in range(2):                                          # the tables are reused
+        p = solve_poisson_slabs(local, data)
+        assert p.shape == expected.shape and p.dtype == expected.dtype == dtype
+        error = float((p - expected).abs().max() / expected.abs().max())
+        assert error < tol, f"pressure, {method}, axis {axis}, rank {slabs.rank}: {error:.1e}"
+    return error
+
+
 def check_all(transport, device):
     for axis in (0, 1):
+        check_poisson(transport, axis, device, "thomas")
+        check_poisson(transport, axis, device, "diagonal")
+        check_poisson(transport, axis, device, "diagonal", torch.float32, 2e-4)
         check_halo(transport, axis, device)
         check_halo(transport, axis, device, torch.float32)
         check_redistribute(transport, axis, device)

@@ -129,12 +129,16 @@ class Slabs:
                 t.copy_(buffer[at:at + t.numel()].view(t.shape))
                 at += t.numel()
 
-    def redistribute(self, x, held, n):
+    def redistribute(self, x, held, n, z_first=False):
         """x, held in pieces along the axis `held` (of n points in all) and whole
-        along the other horizontal axis, as a new array whole along `held` and in
-        pieces along the other. Real or complex; its inverse is the same call with
-        the two axes exchanged."""
-        other, me = 1 - held, self.rank
+        along the other horizontal axis, as an array whole along `held` and in
+        pieces along the other (x itself with one process). Real or complex; its
+        inverse is the same call with the two axes exchanged. held is 0 (x) or 1
+        (y) also for an array laid out (z, x, y), which z_first says."""
+        if self.size == 1:
+            return x
+        other, me = 1 - held + z_first, self.rank
+        held = held + z_first
         theirs, mine = split(x.shape[other], self.size), split(n, self.size)
         if x.shape[held] != mine[me].stop - mine[me].start:
             raise ValueError(f"{x.shape[held]} points along axis {held}: this process holds "

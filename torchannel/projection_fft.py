@@ -140,12 +140,13 @@ def initialize_fft_solver(nx, ny, nz, dx, dy, dz_c, dz_f, top_wall_bc_type='diri
     return data
 
 
-def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype):
+def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype, has_mean=True):
     """Eigen-decomposition of the wall-normal operator with Neumann walls.
 
     On any grid d2/dz2 = M^-1 K, with M = diag(dz_f) and K symmetric, so
     M^-1/2 K M^-1/2 = Q diag(lam) Q^T and the Poisson equation becomes one division
     per mode. Everything is built in float64 on the CPU and only then cast.
+    has_mean: the first mode of k_horiz_sq is the horizontal mean.
     """
     dev = dz_f.device
     dzf, g = dz_f.double().cpu(), 1.0 / dz_c.double().cpu()[1:-1]
@@ -155,9 +156,11 @@ def _diagonal_tables(k_horiz_sq, dz_c, dz_f, dtype):
     lam, Q = torch.linalg.eigh(K / m / m[:, None])
     null = int(lam.abs().argmin())                  # the constant: pressure is
     den = lam - k_horiz_sq.double().cpu()[..., None]   # defined up to one
-    den[0, 0, null] = 1.0
+    if has_mean:
+        den[0, 0, null] = 1.0
     inverse = 1.0 / den
-    inverse[0, 0, null] = 0.0
+    if has_mean:
+        inverse[0, 0, null] = 0.0
     inverse = inverse.permute(2, 0, 1)              # z first
     to = lambda t: t.contiguous().to(device=dev, dtype=dtype)
     return {'to_modes': to((Q * m[:, None]).T), 'from_modes': to((Q / m[:, None]).T),
@@ -220,6 +223,108 @@ def solve_poisson_fft(div, fft_data):
     # Always Neumann pressure BC (∂p/∂z = 0) → p[nz+1] = p[nz]
     p[:, :, nz+1] = p[:, :, nz]
 
+    return p
+
+
+# -- The same solve on slabs: one process per GPU (torchannel.parallel) --------------
+#
+# With the domain cut along the axis a (x or y) each process holds all of the other
+# axis b: real-to-complex transform along b, redistribute to slabs cut along b,
+# complex transform along a, the wall-normal solves, and the way back. z is whole
+# everywhere, so the wall-normal part is the single-GPU one on this process's modes.
+
+def initialize_slab_solver(slabs, nx, ny, nz, dx, dy, dz_c, dz_f, method='thomas',
+                           dtype=torch.float64):
+    """Tables of `solve_poisson_slabs` for this process: nx, ny are those of the
+    whole domain. method and dtype as in initialize_fft_solver; the walls have
+    Neumann pressure conditions, as there."""
+    a, b = slabs.axis, 1 - slabs.axis
+    n, d, device = (nx, ny), (dx, dy), dz_c.device
+    mine = slabs.part(n[b] // 2 + 1)                    # this process's modes along b
+    modified = lambda k, h: (2.0 / h) * torch.sin(k * h / 2.0)
+    k_a = modified(torch.fft.fftfreq(n[a], d=d[a] / (2 * torch.pi), device=device), d[a])
+    k_b = modified(torch.fft.rfftfreq(n[b], d=d[b] / (2 * torch.pi), device=device), d[b])[mine]
+    k2 = (k_a ** 2).view(-1, 1) + (k_b ** 2).view(1, -1)       # (all of a, mine of b)
+    if a == 1:
+        k2 = k2.T.contiguous()                                 # as (x, y)
+    has_mean = mine.start == 0                          # then the mean is its first mode
+    local = [nx, ny]
+    local[a] = slabs.part(n[a]).stop - slabs.part(n[a]).start
+    data = {'slabs': slabs, 'nx': nx, 'ny': ny, 'nz': nz, 'method': method}
+    if method == 'diagonal':
+        data.update(_diagonal_tables(k2, dz_c, dz_f, dtype, has_mean))
+    elif method == 'thomas':
+        left, right = 1.0 / (dz_c[:-1] * dz_f), 1.0 / (dz_c[1:] * dz_f)
+        lower, upper = left.clone(), right.clone()
+        lower[0], upper[-1] = 0.0, 0.0
+        diagonal = -(left + right)
+        diagonal[0] += left[0]                          # Neumann at the two walls
+        diagonal[-1] += right[-1]
+        diagonal = diagonal.view(1, 1, -1) - k2.unsqueeze(-1)
+        upper = upper.expand_as(diagonal).clone()
+        if has_mean:                                    # pinned, as in initialize_fft_solver
+            diagonal[0, 0, 0] = 1.0
+            upper[0, 0, 0] = 0.0
+        ip, up = sweep_factors(lower.expand_as(diagonal), diagonal, upper)
+        data.update(lower=lower.contiguous(), ip=ip, up=up, laid_out=None)
+        dtype = dz_c.dtype
+    else:
+        raise ValueError(f"Unknown Poisson method: {method!r} ('thomas' or 'diagonal')")
+    data['workspace_p'] = torch.zeros(local[0] + 2, local[1] + 2, nz + 2, device=device, dtype=dtype)
+    return data
+
+
+def _like(t, x):
+    """t in the memory layout of x: the sweep reads both in the same order."""
+    order = sorted(range(x.dim()), key=lambda i: -x.stride(i))
+    return t.permute(order).contiguous().permute([order.index(i) for i in range(x.dim())])
+
+
+def solve_poisson_slabs(div, data):
+    """solve_poisson_fft for the slab of this process: div (its nx, its ny, nz), the
+    pressure returned with its ghost layers, those at the cut faces from the
+    neighbours."""
+    slabs, nz = data['slabs'], data['nz']
+    a, b = slabs.axis, 1 - slabs.axis
+    n = (data['nx'], data['ny'])
+    half = n[b] // 2 + 1
+    if data['method'] == 'diagonal':
+        shape = div.shape                               # z first from here, as there
+        modes = (data['to_modes'] @ div.reshape(-1, nz).T).reshape(nz, shape[0], shape[1])
+        modes = slabs.redistribute(torch.fft.rfft(modes, dim=1 + b), a, n[a], z_first=True)
+        modes = torch.fft.ifft(torch.fft.fft(modes, dim=1 + a) * data['inverse'], dim=1 + a)
+        modes = torch.fft.irfft(slabs.redistribute(modes, b, half, z_first=True), n=n[b], dim=1 + b)
+        p_interior = (modes.reshape(nz, -1).T @ data['from_modes']).reshape(shape)
+    else:
+        p_hat = torch.fft.fft(slabs.redistribute(torch.fft.rfft(div, dim=b), a, n[a]), dim=a)
+        # The sweep runs one thread per column, neighbouring threads on neighbouring
+        # entries of the second axis: that must be the axis the last transform left
+        # contiguous (a), so with the domain cut along x the two are exchanged.
+        columns = p_hat if a == 1 else p_hat.transpose(0, 1)
+        if data['laid_out'] != columns.stride():        # once: the factors as the modes lie
+            for name in ('ip', 'up'):
+                t = data[name] if data['laid_out'] is not None or a == 1 else data[name].transpose(0, 1)
+                data[name] = _like(t, columns)
+            data['laid_out'] = columns.stride()
+        sweep_(columns, data['lower'], data['ip'], data['up'])
+        p_hat = slabs.redistribute(torch.fft.ifft(p_hat, dim=a), b, half)
+        p_interior = torch.fft.irfft(p_hat, n=n[b], dim=b)
+
+    p = data['workspace_p']
+    p[1:-1, 1:-1, 1:-1] = p_interior
+    # x first, then y with the corners it brings, as in solve_poisson_fft: one of the
+    # two is across the cut
+    for axis in (0, 1):
+        if axis == a:
+            slabs.halo(p)
+        elif axis == 0:
+            p[0] = p[-2]
+            p[-1] = p[1]
+        else:
+            p[:, 0] = p[:, -2]
+            p[:, -1] = p[:, 1]
+    p[:, :, 0] = p[:, :, 1]
+    p[:, :, -1] = p[:, :, -2]
     return p
 
 
