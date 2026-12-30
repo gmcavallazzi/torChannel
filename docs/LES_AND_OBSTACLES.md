@@ -52,6 +52,14 @@ obstacles:
 `type: boxes` takes `boxes: [[x0, x1, y0, y1, z0, z1], ...]`; `type: file` takes a
 `.npy` of building heights `(nx, ny)` or a cell mask `(nx, ny, nz)`.
 
+**Labels** say which building each column of the plan is, for what treats buildings one
+by one: the scalar's `surfaces` give each its own heat exchange
+([CONFIG_GUIDE.md](CONFIG_GUIDE.md#surfaces)). Boxes and cubes are numbered from 1 in
+their order (of two that overlap the later has the column) and 0 is open ground.
+`labels: buildings.npy` gives them instead, as integers of shape `(nx, ny)`, and is the
+only way with `type: file`: any integers will do, the identifiers of a map for one, and
+columns of open ground may carry labels too (a park, a road).
+
 **Geometry is grid-aligned.** Faces that miss a grid face are snapped, with a warning.
 Use `stretching_type: uniform`, or `hybrid` with `z_transition` at or above the roofs
 and `gamma_stretched: auto`, which continues the uniform spacing smoothly. See

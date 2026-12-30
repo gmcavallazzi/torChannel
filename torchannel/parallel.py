@@ -158,6 +158,31 @@ class Slabs:
                 t.copy_(buffer[at:at + t.numel()].view(t.shape))
                 at += t.numel()
 
+    def beyond(self, f, out):
+        """The neighbours' layers that lie one further than the ghosts of f, for the
+        stencils that reach two cells: into `out`, shaped like f with two layers along
+        the cut axis, what is below this slab and then what is above it. With one
+        process those are its own layers, periodically."""
+        a, n = self.axis, f.shape[self.axis]
+        second, before_last = f.narrow(a, 2, 1), f.narrow(a, n - 3, 1)
+        below, above = out.narrow(a, 0, 1), out.narrow(a, 1, 1)
+        if self.size == 1:
+            below.copy_(before_last)
+            above.copy_(second)
+            return out
+        key = ('beyond', tuple(f.shape), f.dtype, f.device)
+        if key not in self._buffers:
+            self._buffers[key] = [torch.empty(second.numel(), dtype=f.dtype, device=f.device)
+                                  for _ in range(4)]
+        to_lower, to_upper, from_lower, from_upper = self._buffers[key]
+        to_lower.view(second.shape).copy_(second)
+        to_upper.view(second.shape).copy_(before_last)
+        self.transport.exchange([(self.lower, to_lower), (self.upper, to_upper)],
+                                [(self.upper, from_upper), (self.lower, from_lower)])
+        below.copy_(from_lower.view(second.shape))
+        above.copy_(from_upper.view(second.shape))
+        return out
+
     def redistribute(self, x, held, n, z_first=False):
         """x, held in pieces along the axis `held` (of n points in all) and whole
         along the other horizontal axis, as an array whole along `held` and in

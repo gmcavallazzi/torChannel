@@ -188,6 +188,82 @@ def test_fused_rhs_matches_the_operators(dtype, tol, n, scheme, les, solids):
 
 @pytest.mark.gpu
 @CUDA
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-12), (torch.float32, 2e-4)])
+@pytest.mark.parametrize("cut", [0, 1])
+@pytest.mark.parametrize("les,solids", [(False, False), (True, True)])
+def test_fused_limited_rhs_on_a_slab_takes_the_neighbours_cells(dtype, tol, cut, les, solids):
+    """A slab out of the middle of a field, with the cells two beyond it handed over as
+    the neighbours would: the kernel gives the right-hand side of the whole field there."""
+    from torchannel import stencils
+    nx, ny, nz = 12, 11, 9
+    g = torch.Generator().manual_seed(12)
+    r = lambda *shape: torch.rand(*shape, generator=g).to(dtype=dtype, device="cuda")
+    _, z_c, dz_f, dz_c = (t.to("cuda") for t in generate_grid(1.4, nz, 2.0, stretching_type="symmetric"))
+    solid = (r(nx, ny, nz) > 0.7) if solids else None
+    s = Scalar({"Sc": 0.7, "Sc_t": 0.8, "scheme": "limited"},
+               nx, ny, nz, 0.3, 0.2, z_c, dz_c, dz_f, 0.01, "cuda", dtype=dtype, solid=solid)
+    s.c[1:-1, 1:-1, 1:-1] = r(nx, ny, nz) * (1.0 if solid is None else (~solid).to(dtype))
+    s.apply_bc()
+    u, v, w = _fx(r(nx + 1, ny + 2, nz + 2)) - 0.5, _fy(r(nx + 2, ny + 1, nz + 2)) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
+    nut = 0.05 * r(nx + 2, ny + 2, nz + 2).float() if les else None
+    ref = s._rhs_eager(u, v, w, nut)
+
+    first, n = 3, 5                                 # the slab: planes first .. first + n + 1 of c
+    part = lambda f: f.narrow(cut, first, n + 2).contiguous()
+    beyond = lambda f: torch.cat([f.narrow(cut, first - 1, 1), f.narrow(cut, first + n + 2, 1)], cut).contiguous()
+    size = [nx, ny, nz]
+    size[cut] = n
+    out = torch.empty(size, dtype=dtype, device="cuda")
+    fluid = s._fluid_ghosted
+    assert stencils.scalar_rhs_(
+        part(s.c), part(u), part(v), part(w), out, *size, s.dx, s.dy, s._idz_c.view(-1),
+        s._idz_f.view(-1), s._rz.view(-1), s.alpha, 1.0 / s._isct, "limited",
+        nut=None if nut is None else part(nut), fluid=None if fluid is None else part(fluid),
+        cut=cut, far=beyond(s.c), fluid_far=None if fluid is None else beyond(fluid)), "the kernel did not run"
+    expected = ref.narrow(cut, first, n)
+    assert (out - expected).abs().max() <= tol * ref.abs().max()
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-13), (torch.float32, 1e-5)])
+@pytest.mark.parametrize("solids", [False, True])
+def test_fused_steps_are_the_steps(dtype, tol, solids, monkeypatch):
+    """Heun's step written by two kernels, with sources and surfaces, and the buoyancy
+    in one: the same field and the same force as the operations one by one."""
+    from torchannel import stencils
+    nx, ny, nz = 9, 10, 70
+    g = torch.Generator().manual_seed(13)
+    r = lambda *shape: torch.rand(*shape, generator=g).to(dtype=dtype, device="cuda")
+    _, z_c, dz_f, dz_c = (t.to("cuda") for t in generate_grid(1.4, nz, 2.0, stretching_type="symmetric"))
+    solid = (r(nx, ny, nz) > 0.7) if solids else None
+    cfg = {"Sc": 0.7, "scheme": "limited", "buoyancy": 0.8, "reference": 0.3, "hold_mean": True,
+           "bottom": {"type": "dirichlet", "value": 1.0},
+           "sources": [{"type": "rate", "box": [0.0, 1.5, 0.0, 1.0, 0.0, 1.0], "rate": 2.0}],
+           "surfaces": [{"faces": "ground", "type": "exchange", "coefficient": 0.5, "value": 2.0}]
+           + ([{"faces": "buildings", "type": "flux", "flux": 0.3}] if solids else [])}
+    u, v, w = _fx(r(nx + 1, ny + 2, nz + 2)) - 0.5, _fy(r(nx + 2, ny + 1, nz + 2)) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
+    start = r(nx, ny, nz) * (1.0 if solid is None else (~solid).to(dtype))
+    results = []
+    for fused in (True, False):
+        if not fused:
+            monkeypatch.setattr(stencils, "available", lambda *t: False)
+        s = Scalar(dict(cfg), nx, ny, nz, 0.3, 0.2, z_c, dz_c, dz_f, 0.01, "cuda", dtype=dtype, solid=solid)
+        s.c[1:-1, 1:-1, 1:-1] = start
+        s.apply_bc()
+        force = torch.zeros_like(w)
+        for _ in range(3):
+            s.step(u, v, w, 2e-3)
+            s.add_buoyancy(force)
+        assert (s._stage is not None) == fused, "the fused step did not run" if fused else "it ran"
+        assert s._force_is_half == fused
+        results.append((s.c.clone(), force))
+    for a, b in zip(*results):
+        assert (a - b).abs().max() <= tol * b.abs().max()
+
+
+@pytest.mark.gpu
+@CUDA
 @pytest.mark.parametrize("scheme", ["central", "limited"])
 def test_the_solver_gives_the_same_scalar_on_the_gpu(tmp_path, scheme):
     """A cube, LES, buoyancy and a source: the kernel in the time loop against the CPU."""
@@ -501,7 +577,7 @@ def test_statistics_with_obstacles_restart(tmp_path):
     first = ChannelFlow(_city(tmp_path / 'a', {'statistics': STATS}, **wall))
     first.run_simulation()
     with np.load(tmp_path / 'a' / 'scalar_stats.npz') as d:
-        assert d['C'].shape == (16, 16, 16) and d['wc'].shape == (17,)
+        assert d['C'].shape == (16, 16, 16) and d['wc'].shape == (16, 16, 17)     # nothing averaged in space
         assert d['C'][first.obstacles.solid.numpy()].max() == 0.0 and d['C'].max() > 0.0
     again = ChannelFlow(_city(tmp_path / 'b', {
         'statistics': {**STATS, 'restart_state_file': str(tmp_path / 'a' / 'turbulence_stats_state.npz')},
@@ -520,3 +596,88 @@ def test_statistics_with_obstacles_restart(tmp_path):
 def test_what_the_scalar_cannot_do_yet_is_refused(tmp_path, sections):
     with pytest.raises(ValueError, match='scalar'):
         ChannelFlow(_config(tmp_path, **sections))
+
+
+# ---- several scalars
+
+def _two(folder, first, second, sections=None):
+    """The cube of `_city` with two scalars, `first` and `second`."""
+    path = _city(folder, sections, enabled=False)
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    cfg['scalars'] = [dict(first, name='first'), dict(second, name='second')]
+    with open(path, 'w') as f:
+        yaml.safe_dump(cfg, f)
+    return path
+
+
+WARM = {'scheme': 'upwind', 'buoyancy': 0.5, 'initial': 0.2, 'sources': [
+    {'type': 'rate', 'box': [0.0, 1.0, 0.0, 1.0, 0.0, 0.2], 'rate': 2.0}]}
+
+
+def test_two_equal_scalars_stay_equal(tmp_path):
+    flow = ChannelFlow(_two(tmp_path, WARM, WARM, {'les': {'enabled': True, 'model': 'wale'}}))
+    for _ in range(10):
+        flow.step_imex(2e-3)
+    first, second = flow.scalars
+    assert flow.scalar is first and float(first.c.std()) > 0.0
+    assert torch.equal(first.c, second.c)
+
+
+def test_a_passive_scalar_does_not_change_the_flow(tmp_path):
+    """A buoyant scalar alone, and with a passive one beside it: the same flow, bit for bit."""
+    alone = ChannelFlow(_city(tmp_path / 'one', **WARM))
+    both = ChannelFlow(_two(tmp_path / 'two', WARM, {'scheme': 'limited', 'initial': 1.0, 'Sc': 0.5}))
+    for flow in (alone, both):
+        for _ in range(10):
+            flow.step_imex(2e-3)
+    for name in 'uvwp':
+        assert torch.equal(getattr(alone, name), getattr(both, name)), name
+    assert torch.equal(alone.scalar.c, both.scalars[0].c)
+    assert float(both.scalars[1].c.max()) <= 1.0 + 1e-3     # the limited one keeps its range
+
+
+def test_the_buoyancy_of_two_scalars_adds_up(tmp_path):
+    half = dict(WARM, buoyancy=0.25)
+    one, two = ChannelFlow(_city(tmp_path / 'one', **WARM)), ChannelFlow(_two(tmp_path / 'two', half, half))
+    for flow in (one, two):
+        for _ in range(10):
+            flow.step_imex(2e-3)
+    assert (one.w - two.w).abs().max() < 1e-13
+
+
+def test_each_scalar_has_its_field_and_its_statistics(tmp_path):
+    """`c` and scalar_stats.npz for the first, the name on the others; a restart takes
+    both, and a file with one scalar starts the other from its initial value."""
+    extra = {'time': {'n_steps': 6}, 'statistics': {'n_stats': 2, 't_stats': 0.0}}
+    first = ChannelFlow(_two(tmp_path / 'a', WARM, dict(WARM, initial=1.0, buoyancy=0.0), extra))
+    first.run_simulation()
+    with np.load(tmp_path / 'a' / 'fields.npz') as saved:
+        assert torch.equal(torch.tensor(saved['c']), first.scalars[0].c)
+        assert torch.equal(torch.tensor(saved['c_second']), first.scalars[1].c)
+    for name in ('scalar_stats.npz', 'scalar_stats_second.npz'):
+        assert int(np.load(tmp_path / 'a' / name)['n_samples']) == 3
+    again = ChannelFlow(_two(tmp_path / 'b', WARM, WARM, {
+        'initialization': {'field_file': str(tmp_path / 'a' / 'fields.npz')}}))
+    assert all(torch.equal(s.c, t.c) for s, t in zip(again.scalars, first.scalars))
+    one = ChannelFlow(_city(tmp_path / 'c', **WARM))
+    one.run_simulation()
+    later = ChannelFlow(_two(tmp_path / 'd', WARM, dict(WARM, initial=0.7), {
+        'initialization': {'field_file': str(tmp_path / 'c' / 'fields.npz')}}))
+    assert torch.equal(later.scalars[0].c, one.scalar.c)
+    assert float(later.scalars[1].c[1:-1, 1:-1, 1:-1].max()) == 0.7
+
+
+def test_scalars_need_names_of_their_own(tmp_path):
+    path = _two(tmp_path, WARM, WARM)
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    for change, message in ((lambda c: c['scalars'][1].update(name='first'), "must differ"),
+                            (lambda c: c['scalars'][1].pop('name'), "needs a name"),
+                            (lambda c: c['scalar'].update(enabled=True), "not both")):
+        broken = yaml.safe_load(yaml.safe_dump(cfg))
+        change(broken)
+        with open(path, 'w') as f:
+            yaml.safe_dump(broken, f)
+        with pytest.raises(ValueError, match=message):
+            ChannelFlow(path)

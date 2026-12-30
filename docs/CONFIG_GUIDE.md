@@ -421,10 +421,14 @@ scalar:
   top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
   buoyancy: 0.0                             # acceleration along z per unit of c (0: passive)
   reference: 0.0                            # the c that feels no buoyancy
+  hold_mean: false                          # true, or a number: keep the mean of the fluid (below)
   sources:                                  # on the cells whose centres are in the box
     - {type: rate,  box: [x0, x1, y0, y1, z0, z1], rate: 2.0}                # added to dc/dt
     - {type: relax, box: [x0, x1, y0, y1, z0, z1], value: 0.0, tau: 0.05}    # c -> value over tau
     - {type: wall,  box: [x0, x1, y0, y1], value: 1.0}                       # bottom wall held at value
+  surfaces:                                 # what building faces and the ground give the fluid (below)
+    - {name: sunlit, faces: [-x, roof], labels: [3, 7], type: flux, flux: 0.02}
+    - {faces: ground, box: [x0, x1, y0, y1, 0, 0], type: exchange, coefficient: 0.01, value: 0.5}
 ```
 
 Advection schemes:
@@ -438,7 +442,14 @@ Advection schemes:
 On the GPU the scalar's step is one fused kernel per evaluation. On the 256^3 urban cubes
 LES case (RTX 3080) a scalar step takes 1.6 ms (`central`), 1.2 ms (`upwind`) and 3.6 ms
 (`limited`) of a 75 ms step in mixed precision, and 5.6, 4.4 and 23.5 ms of a 145 ms step in
-float64.
+float64. The `limited` scheme has since lost its separate updates: its two kernels write
+the intermediate field and the result themselves, and the buoyancy is one more kernel. On a
+city of 384 x 384 x 160 cells (LES, mixed precision, one RTX 3080, 36 ms a step for the flow)
+a `limited` scalar adds 4.6 ms, its buoyancy 0.9 ms, surfaces on every face 0.2 ms and
+`hold_mean` 0.8 ms; a scalar takes 0.5 GB there and the next one 0.25 GB, the fields made
+from the buildings being shared. On several GPUs the same kernels run: the `limited` scheme
+takes the cells two away from the neighbouring slab (768 x 384 x 160 on two RTX 3080: 62 ms a
+step with a scalar against 58 without).
 
 On a top hat carried a quarter of a box at a Courant number of 0.4 the central scheme
 overshoots by 0.31 on both sides, the limited one stays in [0, 1] and loses 0.001 of the
@@ -447,22 +458,123 @@ times the error of the central one and upwind 27 times (64 cells per wavelength)
 obstacles the bounds hold up to the velocity that the projection leaves on solid nodes.
 
 When the flow statistics are sampled (`statistics.n_stats`), so are the scalar's, into
-`scalar_stats.npz`: the mean `C` and mean square `CC` (3-D fields with obstacles, profiles
-otherwise) and the plane means of the advective fluxes `uc`, `vc` (at the cell heights) and
-`wc` (at the z-faces). The fluxes are totals: subtract the product of the means for the
-turbulent part. A statistics restart takes the file from the folder of the state file.
+`scalar_stats.npz`: the mean `C`, the mean square `CC` and the means of the advective fluxes,
+formed at the faces as the transport forms them: `uc` at the x-face on the high side of each
+cell, `vc` likewise in y, `wc` at the z-faces, the walls included. Without obstacles they are
+profiles (plane means); with obstacles 3-D fields, so that what the mean flow carries between
+the buildings can be told from what the turbulence carries. The fluxes are totals: subtract
+the product of the means, with `C` at the face as the mean of its two cells, for the
+turbulent part. A statistics restart takes the file from the folder of the state file (one
+written before the fluxes were 3-D is refused for its shapes).
 
 A `relax` source with `tau: 0` (the default) holds the value. With a value of 0 over a slab
 across the flow it removes the scalar before it re-enters through the periodic side. A
 `wall` source overrides `bottom` over its rectangle: a ground-level area source.
 
 So far it runs with `time.scheme: AB2`, with or without obstacles and LES, not with the
-canopy. With LES the diffusivity gains `nu_t / Sc_t`. Nothing crosses the surface of an obstacle (zero gradient there) and the
+canopy. With LES the diffusivity gains `nu_t / Sc_t`. Nothing crosses the surface of an
+obstacle unless `surfaces` says so (zero gradient there) and the
 scalar is zero inside. All the diffusion is explicit, so the scalar adds a limit
-to the time step (printed at start-up; an adaptive time step respects it). With buoyancy,
-keep the time step well below the period of the internal waves, `2 pi / sqrt(buoyancy dc/dz)`:
-nothing checks it. The field is
-stored as `c` in the field files and a restart takes it from there.
+to the time step (printed at start-up; an adaptive time step respects it). With buoyancy
+an adaptive time step also stays below `0.25 / N`, with `N^2 = |buoyancy|` times the largest
+`|dc/dz|` in the fluid: the frequency of the internal waves where the stratification is
+stable, the growth rate of convection where it is not. A fixed time step is not checked.
+The field is stored as `c` in the field files and a restart takes it from there.
+
+### Surfaces
+
+Each entry of `surfaces` selects cell faces of the buildings (`obstacles`) and of the ground
+and says what crosses them, per unit area and time, positive into the fluid:
+
+| `type` | Gives the fluid | Needs |
+|---|---|---|
+| `value` | `alpha (value - c) / (d / 2)`: the surface is held at `value`, half a cell from the cell centre | `value` |
+| `flux` | `flux`, whatever the fluid does | `flux` |
+| `exchange` | `coefficient (value - c)`: a transfer velocity towards `value` | `coefficient`, `value` |
+
+`c` is the scalar in the fluid cell on the face and `d` the size of that cell across it.
+`value` resolves the conduction to the surface and is only as good as the grid there: the
+heated cavity of `examples/heated_cavity` is within 1% of its benchmark with it. Where the
+grid does not resolve that layer, a city at a metre per cell, a held value gives a flux that
+depends on the grid: give the flux, or a coefficient. For a temperature in units of `dT`
+with velocities in units of `U`, `flux` is `H / (rho c_p U dT)` and `coefficient` is
+`h_c / (rho c_p U)`.
+
+Which faces, all three conditions together:
+
+- `faces`: one or a list of `+x`, `-x`, `+y`, `-y` (the four sides of a building, named by
+  where they look: `-x` is the upstream side), `roof`, `under` (the underside of an
+  overhang), `ground` (the bottom wall where no building stands), or `walls` (the four
+  sides), `buildings` (walls, roof and under: the default) and `all`.
+- `box: [x0, x1, y0, y1, z0, z1]`: the faces whose centres are in it, ends included and
+  periodic in x and y. The box of a building whose faces are on grid faces selects that
+  building; `z0 = z1 = 0` is a rectangle of ground.
+- `labels: [3, 7]`: the buildings of those labels (`obstacles.labels`, see
+  [LES_AND_OBSTACLES.md](LES_AND_OBSTACLES.md)): boxes and cubes are numbered from 1 in their
+  order, a city from a file brings a file of labels. For `ground` the label is that of the
+  column itself, so open ground can be labelled too.
+- `lit: true` or `lit: false`: the faces in the sun, or out of it. The sun is in
+  `obstacles.sun`: `{elevation: 50, azimuth: 120}`, degrees above the horizon and degrees
+  from +x towards +y of where the sun is seen (or `direction: [x, y, z]`). A face is in the
+  sun when it looks towards it and no building stands between the cell in front of the face
+  and the sun; shadows are found once, on the whole domain, to within a cell, and leave
+  through the sides of the domain unless `periodic: true` is given with the sun. Two entries
+  that differ only in `lit` have every face between them:
+
+  ```yaml
+  obstacles: {enabled: true, type: file, file: city.npy, sun: {elevation: 40, azimuth: 250}}
+  scalar:
+    surfaces:
+      - {name: shade, faces: all, lit: false, type: exchange, coefficient: 0.0043, value: 0.2}
+      - {name: sun, faces: all, lit: true, type: exchange, coefficient: 0.0043, value: 1.0}
+  ```
+
+Where two entries select the same face the later one has it, so a general entry can be
+followed by the exceptions. An entry that selects no face is an error. Without an entry a
+building face is insulating and the ground follows `bottom`. The areas found are printed at
+start-up. `timeseries.npz` gets one column per entry, `flux_<name>` (the name defaults to
+`surface<n>`): the mean flux into the fluid per unit area, at the steps that are printed;
+and `c_mean`, the mean of the fluid.
+
+For a picture of which entry has which face, or of what each face gives, build the same
+table outside the solver: `Surfaces(entries, alpha, nx, ny, nz, dx, dy, dz_f, 'cpu',
+torch.float64, solid_ghosted=...)` has `faces` (kind, cell and entry of every face, -1
+where no entry has it) and `flux_density(c)` (per face and unit area, from a saved `c`).
+
+An `exchange` adds a limit to the time step, `coefficient / d`, which an adaptive time step
+respects.
+
+### A steady state in a periodic box
+
+Sources and surfaces that give more than they take raise the scalar for ever. Three ways out:
+
+- `hold_mean: true` (or the mean to keep): after each step the whole fluid is shifted so that
+  its volume mean is that of the starting field. The net input goes out evenly, as a uniform
+  sink would take it; `c_hold` in `timeseries.npz` is that rate. It is an exact constraint,
+  like the one on the bulk velocity, and the pressure takes the buoyancy of the shift. For
+  arrays that are homogeneous in x and y.
+- a wall that takes it: `top: {type: dirichlet, value: 0.0}`.
+- a `relax` source across the flow, which returns the scalar to the ambient value before the
+  periodic side, for a domain with an upstream and a downstream end.
+
+### Several scalars
+
+`scalars` is a list of such sections, each with a `name` of its own (letters, digits, `_`)
+and everything above: its diffusivity, scheme, walls, sources, surfaces, buoyancy.
+
+```yaml
+scalars:
+  - {name: temperature, Sc: 0.71, scheme: limited, buoyancy: 3.6, hold_mean: true, surfaces: [...]}
+  - {name: tracer, Sc: 0.7, scheme: limited, sources: [...]}
+```
+
+Their buoyancies add up, the eddy viscosity is evaluated once for all, and the time step
+respects each. The first is `c` in the field files and keeps `scalar_stats.npz`; the others
+are `c_<name>` and `scalar_stats_<name>.npz`, so a file with one scalar restarts the first
+and the others start from `initial`. The columns of `timeseries.npz` carry the name:
+`<name>_mean`, `<name>_hold`, `flux_<name>_<entry>`. Each scalar costs its field, two
+right-hand sides and one kernel call per evaluation: see the timings above.
+`examples/urban_cubes/config_heated.yaml` has a temperature and a tracer.
 
 ---
 
@@ -541,8 +653,7 @@ A run on several processes gives the fields of the run on one to rounding.
 
 What works on several processes: AB2 and RK3, both pressure methods, obstacles, LES
 and the scalar. What does not yet: statistics (`n_stats` must be 0), the canopy, a
-wall velocity and `scheme: FE`; the scalar's `limited` scheme runs without its fused
-kernel and is slower. The start field and the obstacle mask are built for the whole
+wall velocity and `scheme: FE`. The start field and the obstacle mask are built for the whole
 domain in host memory by every process.
 
 ### GPU Requirements

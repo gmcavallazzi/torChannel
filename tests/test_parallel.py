@@ -124,8 +124,19 @@ BOXES = [[0.5, 1.4, 0.3, 0.9, 0.0, 0.6], [3.7, 4.4, 1.6, 2.2, 0.0, 0.9], [2.0, 2
 SOURCES = [{'type': 'rate', 'box': [1.0, 3.0, 0.2, 1.8, 0.0, 0.5], 'rate': 1.0},
            {'type': 'wall', 'box': [1.5, 2.5, 0.5, 1.5], 'value': 1.0},
            {'type': 'relax', 'box': [3.4, 3.9, 0.0, 2.0, 0.0, 2.0], 'value': 0.0}]
+# what the low sun reaches, its shadows crossing the cuts; labels across the cuts and the seam, a
+# rectangle of ground, an entry that takes faces from another
+SURFACES = [{'faces': 'all', 'lit': True, 'type': 'exchange', 'coefficient': 0.1, 'value': 2.0},
+            {'faces': 'walls', 'labels': [1, 2], 'type': 'value', 'value': 1.0},
+            {'faces': 'roof', 'type': 'exchange', 'coefficient': 0.2, 'value': -1.0},
+            {'faces': ['-x', '+y'], 'labels': [2], 'type': 'flux', 'flux': 0.3},
+            {'faces': 'ground', 'box': [1.0, 3.0, 0.0, 2.0, 0.0, 0.0], 'type': 'flux', 'flux': 0.1}]
 CASES = {
     'plain RK3': dict(time={'scheme': 'RK3'}),
+    'buildings with heated surfaces, limited scalar': dict(
+        obstacles={'enabled': True, 'type': 'boxes', 'boxes': BOXES, 'sun': {'elevation': 20.0, 'azimuth': 205.0}},
+        scalar={'enabled': True, 'scheme': 'limited', 'buoyancy': 0.5, 'surfaces': SURFACES,
+                'initial': 0.1, 'hold_mean': True}),
     'open, diagonal solve': dict(boundary_conditions={'top_wall': {'type': 'neumann'}},
                                  solver={'poisson': 'diagonal'}),
     # one box across the periodic seam of x, sources across the cuts, two sweeps
@@ -202,18 +213,23 @@ def test_what_several_processes_cannot_do_yet_is_refused(tmp_path):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
-def test_run_on_two_gpus_matches_one(tmp_path):
-    """Through the launcher, NCCL and the merge tool: buildings, LES and a scalar."""
+@pytest.mark.parametrize('case', ['buildings, LES, limited scalar',
+                                  'buildings with heated surfaces, limited scalar'])
+def test_run_on_two_gpus_matches_one(tmp_path, case):
+    """Through the launcher, NCCL and the merge tool: buildings, LES and a scalar whose
+    kernel takes the cells two away from the other GPU; then heated surfaces, buoyancy
+    and the mean held over both."""
     import numpy as np
     from test_run import _config
     from torchannel.merge import merge
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sections = {k: dict(v) for k, v in CASES['buildings, LES, limited scalar'].items()}
+    sections = {k: dict(v) for k, v in CASES[case].items()}
     sections.update(grid={'nx': 48, 'ny': 32, 'nz': 24}, domain={'Lx': 4.0, 'Ly': 2.0, 'Lz': 2.0},
                     time={'dt': 2e-3, 'CFL_target': 0.3, 'n_steps': 12, 'dt_update_interval': 4},
                     compute={'device': 'cuda', 'precision': 'float64'})
-    sections['les']['model_dtype'] = 'float64'      # float32 nu_t rounds differently when compiled
+    if 'les' in sections:
+        sections['les']['model_dtype'] = 'float64'      # float32 nu_t rounds differently when compiled
     final = {}
     for name, gpus in (('one', '0'), ('two', '0,1')):
         sections['output'] = {'results_folder': str(tmp_path / name), 'n_out': 6, 'n_save': 100}
@@ -224,12 +240,20 @@ def test_run_on_two_gpus_matches_one(tmp_path):
         run = subprocess.run([sys.executable, '-m', 'torchannel.cli', path, '--gpus', gpus], env=env,
                              capture_output=True, text=True, timeout=600)
         assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+        assert 'Triton kernel unavailable' not in run.stdout      # the kernels ran, on both
         final[name] = run.stdout
     merge(str(tmp_path / 'two'), ['fields_final.npz'])
     with np.load(tmp_path / 'one' / 'fields_final.npz') as a, np.load(tmp_path / 'two' / 'fields_final.npz') as b:
         assert sorted(a.files) == sorted(b.files)
         for k in a.files:
             assert a[k].shape == b[k].shape, k
+            assert np.abs(a[k] - b[k]).max() <= 1e-9 * max(1.0, np.abs(a[k]).max()), k
+    # the scalar's columns of the time series: sums over both slabs, written by the first
+    with np.load(tmp_path / 'one' / 'timeseries.npz') as a, \
+            np.load(tmp_path / 'two' / 'slab0of2' / 'timeseries.npz') as b:
+        columns = [k for k in a.files if k.startswith(('flux_', 'c_'))]
+        assert columns and ('flux_surface0' in columns) == ('heated' in case)
+        for k in columns:
             assert np.abs(a[k] - b[k]).max() <= 1e-9 * max(1.0, np.abs(a[k]).max()), k
     row = lambda out: [line for line in out.splitlines() if line.split()[:1] == ['12']][-1]
     assert row(final['one']).split()[:3] == row(final['two']).split()[:3]      # step, time, dt
