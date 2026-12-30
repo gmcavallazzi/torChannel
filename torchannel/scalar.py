@@ -8,6 +8,22 @@ changes only by what crosses the walls. Advection and ALL the diffusion are
 explicit and advance with AB2 (Euler on the first step); `diffusive_dt` is the
 limit that the explicit z-diffusion puts on the time step.
 
+`scheme` chooses the advection. The central one is not bounded: where the grid
+does not resolve the gradients, next to a source for one, it leaves grid-scale
+oscillations and values outside the range of the data. The other two are:
+
+    upwind   the face takes the value of the cell upstream. First order: it is the
+             central scheme plus a diffusivity |u| d / 2 along each direction.
+    limited  the upstream value plus a limited slope (MUSCL with the monotonized
+             central limiter, van Leer 1977): second order where c is smooth,
+             upwind at its extrema. The limiter has no division.
+
+They are advanced by forward Euler steps with the velocity of the start of the
+step, one for `upwind` and the mean of two for `limited` (Heun), which keep c
+within its bounds while the Courant numbers of the three directions add up to
+less than 1 (`upwind`) or 1/2 (`limited`); `time.CFL_target` is that sum. With
+obstacles the slope vanishes in the cells that touch a solid.
+
 Periodic in x and y. At each wall either the value or the gradient dc/dz is
 given, through the ghost cell.
 
@@ -45,6 +61,7 @@ Config::
       enabled: true
       Sc: 1.0                                   # nu / alpha
       Sc_t: 0.9                                 # nu_t / eddy diffusivity (LES only)
+      scheme: central                           # central | limited | upwind
       initial: 0.0                              # uniform starting value
       bottom: {type: dirichlet, value: 1.0}     # dirichlet (value) | neumann (dc/dz)
       top:    {type: neumann, value: 0.0}       # the default at both walls
@@ -70,6 +87,9 @@ class Scalar:
         self.dx, self.dy = dx, dy
         self.alpha = nu / float(cfg.get('Sc', 1.0))
         self._isct = 1.0 / float(cfg.get('Sc_t', 0.9))
+        self.scheme = cfg.get('scheme', 'central')
+        if self.scheme not in ('central', 'limited', 'upwind'):
+            raise ValueError(f"Unknown scalar.scheme: {self.scheme!r} (central, limited or upwind)")
         self.bc = []
         for side in ('bottom', 'top'):
             wall = cfg.get(side, {})
@@ -83,6 +103,8 @@ class Scalar:
         self._idz_c = (1.0 / dz_c).to(dtype).view(1, 1, -1)     # nz+1 faces, walls included
         self._idz_f = (1.0 / dz_f).to(dtype).view(1, 1, -1)     # nz cells
         self._rate = 4.0 * (1.0 / dx ** 2 + 1.0 / dy ** 2 + self._idz_f ** 2)   # per unit diffusivity
+        # half a cell over the distance between its two neighbours: 1/4 on a uniform grid
+        self._rz = (0.5 * dz_f / (dz_c[:-1] + dz_c[1:])).to(dtype).view(1, 1, -1)
         self._dz_ghost = (float(dz_c[0]), float(dz_c[-1]))      # ghost centre to first centre
         self._vol = (dx * dy * dz_f).to(torch.float64).view(1, 1, -1)
 
@@ -91,9 +113,17 @@ class Scalar:
         self._rhs_prev = None       # AB2 history
         self._open = None           # per direction: 1 on the faces between two fluid cells
         self._fluid = None          # 1 in the fluid cells
+        self._smooth = None         # per direction: 1 in the cells with two fluid neighbours
         if solid is not None:
-            self._open = tuple(m.to(dtype) for m in self._open_faces(~solid))
-            self._fluid = (~solid).to(dtype)
+            fluid = ~solid
+            self._open = tuple(m.to(dtype) for m in self._open_faces(fluid))
+            self._fluid = fluid.to(dtype)
+            if self.scheme == 'limited':
+                wall = torch.ones_like(fluid[:, :, :1])
+                below, above = torch.cat([wall, fluid[:, :, :-1]], 2), torch.cat([fluid[:, :, 1:], wall], 2)
+                self._smooth = tuple(m.to(dtype) for m in (
+                    fluid & fluid.roll(1, 0) & fluid.roll(-1, 0),
+                    fluid & fluid.roll(1, 1) & fluid.roll(-1, 1), fluid & below & above))
             self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
         self._read_sources(cfg.get('sources') or [], z_c)
         self.apply_bc()
@@ -164,6 +194,38 @@ class Scalar:
         for (i, j), value in self._patches:
             c[i, j, 0] = 2.0 * value - c[i, j, 1]
 
+    def _face_values(self, u, v, w):
+        """The scalar that each face carries, for the face velocities given."""
+        nx, ny, nz = self.nx, self.ny, self.nz
+        c = self.c
+        I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+        lo = (c[:-1, J, K], c[I, :-1, K], c[I, J, :-1])
+        hi = (c[1:, J, K], c[I, 1:, K], c[I, J, 1:])
+        if self.scheme == 'central':
+            return tuple(0.5 * (a + b) for a, b in zip(lo, hi))
+        if self.scheme == 'upwind':
+            return tuple(torch.where(q > 0, a, b) for q, a, b in zip((u, v, w), lo, hi))
+
+        def half_slope(dm, dp, centred):
+            """From a cell centre to its face: the smallest of the two one-sided
+            differences and half the centred one, zero at an extremum."""
+            size = torch.minimum(torch.minimum(dm.abs(), dp.abs()), centred.abs())
+            return torch.where(dm * dp > 0, torch.copysign(size, dp), torch.zeros_like(size))
+
+        d = [hi[n] - lo[n] for n in range(3)]           # differences across the faces
+        dm, dp = (d[0][:-1], d[1][:, :-1], d[2][:, :, :-1]), (d[0][1:], d[1][:, 1:], d[2][:, :, 1:])
+        weight = (0.25, 0.25, self._rz)
+        h = [half_slope(dm[n], dp[n], weight[n] * (dm[n] + dp[n])) for n in range(3)]
+        if self._smooth is not None:
+            h = [s * m for s, m in zip(h, self._smooth)]
+        # the slopes of the ghost cells: periodic in x and y, none beyond the walls
+        hx = torch.cat([h[0][-1:], h[0], h[0][:1]], dim=0)
+        hy = torch.cat([h[1][:, -1:], h[1], h[1][:, :1]], dim=1)
+        hz = torch.nn.functional.pad(h[2], (1, 1))
+        return (torch.where(u > 0, lo[0] + hx[:-1], hi[0] - hx[1:]),
+                torch.where(v > 0, lo[1] + hy[:, :-1], hi[1] - hy[:, 1:]),
+                torch.where(w > 0, lo[2] + hz[:, :, :-1], hi[2] - hz[:, :, 1:]))
+
     def rhs(self, u, v, w, nut=None):
         """-div(u c) + div((alpha + nut / Sc_t) grad c) at the cell centres; the ghosts
         of c, and of nut if given, must be current."""
@@ -175,12 +237,13 @@ class Scalar:
             return a if nut is None else a + (0.5 * self._isct) * (nut[lo] + nut[hi])
 
         # advective minus diffusive flux at every face of the interior cells
+        cx, cy, cz = self._face_values(u[:, J, K], v[I, :, K], w[I, J, :])
         lo, hi = (slice(None, -1), J, K), (slice(1, None), J, K)
-        fx = 0.5 * (c[lo] + c[hi]) * u[:, J, K] - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
+        fx = cx * u[:, J, K] - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
         lo, hi = (I, slice(None, -1), K), (I, slice(1, None), K)
-        fy = 0.5 * (c[lo] + c[hi]) * v[I, :, K] - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
+        fy = cy * v[I, :, K] - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
         lo, hi = (I, J, slice(None, -1)), (I, J, slice(1, None))
-        fz = 0.5 * (c[lo] + c[hi]) * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
+        fz = cz * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
             fx, fy, fz = (f * m for f, m in zip((fx, fy, fz), self._open))
         rhs = ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
@@ -193,17 +256,29 @@ class Scalar:
         return rhs
 
     def step(self, u, v, w, dt, nut=None):
-        """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity
-        (and eddy viscosity) given."""
-        rhs = self.rhs(u, v, w, nut)
+        """One step with the velocity (and eddy viscosity) given, R being `rhs`:
+
+            central   c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1})        (AB2)
+            upwind    c^{n+1} = c^n + dt R(c^n)                          (Euler)
+            limited   c* = c^n + dt R(c^n),  c^{n+1} = (c^n + c* + dt R(c*)) / 2
+        """
         inner = self.c[1:-1, 1:-1, 1:-1]
         if self.force_w is not None:        # the two cells of each w node, at level n
             torch.add(inner[:, :, :-1], inner[:, :, 1:], out=self.force_w)
-        if self._rhs_prev is None:
-            inner.add_(rhs, alpha=dt)
+        if self.scheme == 'central':
+            rhs = self.rhs(u, v, w, nut)
+            if self._rhs_prev is None:
+                inner.add_(rhs, alpha=dt)
+            else:
+                inner.add_(rhs, alpha=1.5 * dt).add_(self._rhs_prev, alpha=-0.5 * dt)
+            self._rhs_prev = rhs
+        elif self.scheme == 'upwind':
+            inner.add_(self.rhs(u, v, w, nut), alpha=dt)
         else:
-            inner.add_(rhs, alpha=1.5 * dt).add_(self._rhs_prev, alpha=-0.5 * dt)
-        self._rhs_prev = rhs
+            start = inner.clone()
+            inner.add_(self.rhs(u, v, w, nut), alpha=dt)
+            self.apply_bc()
+            inner.add_(self.rhs(u, v, w, nut), alpha=dt).add_(start).mul_(0.5)
         for cells, value, tau in self._relax:       # exact over the step, c -> value
             q = 1.0 if tau <= 0.0 else -math.expm1(-dt / tau)
             if self._fluid is None:

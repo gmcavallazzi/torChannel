@@ -410,12 +410,17 @@ class ChannelFlow:
                              self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
                              solid=solid)
         limit = self.scalar.diffusive_dt()
-        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, explicit diffusion, dt <= {limit:.3e}"
+        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, {self.scalar.scheme} advection, "
+              f"explicit diffusion, dt <= {limit:.3e}"
               + (f", buoyancy {self.scalar.buoyancy:g}" if self.scalar.force_w is not None else ""),
               flush=True)
         if self.dt > limit:
             raise ValueError(f"time.dt = {self.dt:g} exceeds the limit of the scalar's explicit "
                              f"diffusion, {limit:.3e}")
+        bound = {'limited': 0.5, 'upwind': 1.0}.get(self.scalar.scheme)
+        if bound is not None and self.cfl_target > bound:
+            print(f"WARNING: scalar.scheme '{self.scalar.scheme}' keeps the scalar within its "
+                  f"bounds for time.CFL_target <= {bound}, not {self.cfl_target}", flush=True)
 
     def _build_canopy(self, cfg, z_transition):
         """Rigid canopy, RKPM direct-forcing IBM."""

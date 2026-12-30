@@ -83,6 +83,69 @@ def test_advection_is_second_order():
     assert error(32) / error(64) == pytest.approx(4.0, rel=0.1)
 
 
+# ---- bounded advection
+
+def _carry_a_square_wave(scheme, nx=32, stretching="uniform", along="x"):
+    """A top hat between 0 and 1 carried a quarter of the box, Courant number 0.4."""
+    s, _ = _scalar(nx=nx, nz=nx, stretching=stretching, scheme=scheme)
+    s.alpha = 0.0
+    u, v, w = (torch.zeros_like(f) for f in _velocity(nx=nx, nz=nx))
+    if along == "x":
+        u.fill_(1.0)
+        x = (torch.arange(nx + 2) - 0.5) * LX / nx
+        s.c[:] = ((x > 0.25 * LX) & (x < 0.5 * LX)).double().view(-1, 1, 1)
+        dt = 0.4 * LX / nx
+    else:                       # up through a stretched grid and out, the wall blowing
+        w.fill_(1.0)
+        z = (torch.arange(nx + 2) - 0.5) / nx
+        s.c[:] = ((z > 0.25) & (z < 0.5)).double().view(1, 1, -1)
+        dt = 0.4 * float(s._vol.min()) / (LX / nx * LY / NY)
+    s.apply_bc()
+    before = s.total()
+    for _ in range(int(0.25 * (LX if along == "x" else 1.0) / dt)):
+        s.step(u, v, w, dt)
+    return s, before
+
+
+@pytest.mark.parametrize("scheme, lowest", [("central", -0.1), ("limited", 0.0), ("upwind", 0.0)])
+def test_only_the_bounded_schemes_keep_a_top_hat_between_0_and_1(scheme, lowest):
+    s, before = _carry_a_square_wave(scheme)
+    inner = s.c[1:-1, 1:-1, 1:-1]
+    assert s.total() == pytest.approx(before, rel=1e-13)
+    if scheme == "central":
+        assert float(inner.min()) < lowest and float(inner.max()) > 1.0 - lowest
+    else:
+        assert float(inner.min()) >= -1e-14 and float(inner.max()) <= 1.0 + 1e-14
+
+
+@pytest.mark.parametrize("scheme", ["limited", "upwind"])
+def test_bounded_on_a_stretched_grid(scheme):
+    s, _ = _carry_a_square_wave(scheme, stretching="bottom", along="z")
+    inner = s.c[1:-1, 1:-1, 1:-1]
+    assert float(inner.min()) >= -1e-14 and float(inner.max()) <= 1.0 + 1e-14
+
+
+def _sine_error(scheme, nx):
+    s, _ = _scalar(nx=nx, stretching="uniform", scheme=scheme)
+    s.alpha = 0.0
+    u, v, w = (torch.zeros_like(f) for f in _velocity(nx=nx))
+    u.fill_(1.0)
+    x = (torch.arange(nx + 2) - 0.5) * LX / nx
+    s.c[:] = torch.sin(2 * math.pi * x / LX).view(-1, 1, 1)
+    steps = 2 * nx
+    for _ in range(steps):
+        s.step(u, v, w, 0.25 * LX / steps)
+    exact = torch.sin(2 * math.pi * (x - 0.25 * LX) / LX).view(-1, 1, 1)
+    return float((s.c - exact)[1:-1].abs().mean())
+
+
+def test_the_limited_scheme_is_second_order_where_smooth_and_upwind_first():
+    """Mean error on a sine wave: the limiter gives up an order only at the two extrema."""
+    assert _sine_error("limited", 32) / _sine_error("limited", 64) > 3.0
+    assert _sine_error("upwind", 32) / _sine_error("upwind", 64) == pytest.approx(2.0, rel=0.1)
+    assert _sine_error("limited", 64) < 0.1 * _sine_error("upwind", 64)
+
+
 # ---- sources
 
 def _at_rest(s, steps, dt):
@@ -307,6 +370,25 @@ def test_stratification_around_an_obstacle_comes_to_rest(tmp_path):
     for _ in range(100):
         flow.step_imex(2e-3)
     assert max(float(f.abs().max()) for f in (flow.u, flow.v, flow.w)) < 5e-6
+
+
+@pytest.mark.parametrize("scheme", ["limited", "upwind"])
+def test_bounded_schemes_in_the_solver_keep_the_range(tmp_path, scheme):
+    """A random field between 0 and 1 in a three-dimensional flow, without and with a cube."""
+    for name, config in (("channel", _config), ("city", _city)):
+        flow = ChannelFlow(config(tmp_path / name, scalar={'scheme': scheme, 'enabled': True}))
+        torch.manual_seed(5)
+        inner = flow.scalar.c[1:-1, 1:-1, 1:-1]
+        inner.copy_(torch.rand_like(inner))
+        if flow.obstacles is not None:
+            inner.masked_fill_(flow.obstacles.solid, 0.0)
+        flow.scalar.apply_bc()
+        before = flow.scalar.total()
+        for _ in range(20):
+            flow.step_imex(flow.dt)
+        slack = 1e-12 if flow.obstacles is None else 1e-3       # the leak, with obstacles
+        assert float(inner.min()) >= -slack and float(inner.max()) <= 1.0 + slack
+        assert flow.scalar.total() == pytest.approx(before, rel=1e-13)
 
 
 # ---- LES
