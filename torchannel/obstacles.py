@@ -80,8 +80,14 @@ if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
 
 class Obstacles:
 
+    PAD = 2     # cells beyond a slab that its node tables depend on
+
     def __init__(self, cfg, nx, ny, nz, Lx, Ly, Lz, z_f, z_c, dz_c, dz_f,
-                 top_wall_bc_type, dtype=torch.float64):
+                 top_wall_bc_type, dtype=torch.float64, slabs=None):
+        """nx, ny, Lx, Ly are those of the whole domain. With `slabs` on several
+        processes the mask is built for the whole domain and this object then keeps
+        its slab: afterwards nx, ny and every table are the slab's, and the numbers
+        that describe the geometry (volumes, densities, h_max) the domain's."""
         self.nx, self.ny, self.nz = nx, ny, nz
         self.Lx, self.Ly, self.Lz = Lx, Ly, Lz
         self.dx, self.dy = Lx / nx, Ly / ny
@@ -99,8 +105,30 @@ class Obstacles:
         if self.solid.all(dim=2).all():
             raise ValueError("obstacles fill the whole domain")
 
-        self._build_nodes()
+        cell = self.dx * self.dy * self.dz_f
+        s = self.solid
+        self.fluid_volume = float(((~s).sum(dim=(0, 1)) * cell).sum())
+        self.fluid_volume_u = float(((~(s | s.roll(-1, 0))).sum(dim=(0, 1)) * cell).sum())
+        self._cell = cell
         self._report(nominal)
+
+        ghosted = lambda m: torch.cat([m[-1:], m, m[:1]], dim=0)        # periodic, one layer
+        if slabs is None or slabs.size == 1:
+            self.solid_ghosted = ghosted(ghosted(s).transpose(0, 1)).transpose(0, 1).contiguous()
+            self._build_nodes()
+            return
+        # This process's slab: the tables from PAD more cells at each end of the cut
+        # axis, which is as far as they reach, then without them.
+        a, n, pad = slabs.axis, (nx, ny)[slabs.axis], self.PAD
+        near = slabs.of_cells(s, n, pad=1).transpose(0, 1 - a)          # the uncut axis first
+        self.solid_ghosted = ghosted(near).transpose(0, 1 - a).contiguous()
+        self.solid = slabs.of_cells(s, n, pad=pad)
+        self._build_nodes()
+        inner = lambda t: t.narrow(a, pad, t.shape[a] - 2 * pad).contiguous()
+        self.solid, self.solid_u, self.solid_v, self.solid_w, self.fric_u = (
+            inner(t) for t in (self.solid, self.solid_u, self.solid_v, self.solid_w, self.fric_u))
+        self._cn = {k: (inner(fluid), lo, up, inner(dg)) for k, (fluid, lo, up, dg) in self._cn.items()}
+        self.nx, self.ny = self.solid.shape[:2]
 
     # -- geometry -----------------------------------------------------------
 
@@ -233,10 +261,6 @@ class Obstacles:
                 ('w', cw, ew, self.solid_w)):
             self._cn[name] = (c(~solid), c(lo), c(up), c(dg + extra))
 
-        cell = self.dx * self.dy * dzf
-        self.fluid_volume = float(((~s).sum(dim=(0, 1)) * cell).sum())
-        self.fluid_volume_u = float(((~self.solid_u).sum(dim=(0, 1)) * cell).sum())
-        self._cell = cell
 
     def _report(self, nominal):
         s = self.solid
@@ -262,9 +286,7 @@ class Obstacles:
         e = 0..n runs over faces between cells e and e+1; channel walls are
         handled by the reflection of nu_t and count as open here.
         """
-        n = torch.nn.functional.pad(self.solid, (1, 1, 1, 1, 1, 1))
-        n[0], n[-1] = n[-2].clone(), n[1].clone()
-        n[:, 0], n[:, -1] = n[:, -2].clone(), n[:, 1].clone()
+        n = torch.nn.functional.pad(self.solid_ghosted, (1, 1))
         fx, fy = n[:-1] | n[1:], n[:, :-1] | n[:, 1:]
         xy = ~(fx[:, :-1] | fx[:, 1:])[:, :, 1:-1]
         xz = ~(fx[:, :, :-1] | fx[:, :, 1:])[:, 1:-1]

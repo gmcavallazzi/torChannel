@@ -94,6 +94,35 @@ class Slabs:
         """This process's piece of n points along an axis."""
         return split(n, self.size)[self.rank]
 
+    def of_field(self, f, n):
+        """This process's slab of f, a field over the whole domain with n points
+        along the cut axis and a ghost layer at each end: its points and the two
+        layers next to them, as they are in f."""
+        if self.size == 1:
+            return f
+        mine = self.part(n)
+        return f.narrow(self.axis, mine.start, mine.stop - mine.start + 2).contiguous()
+
+    def of_cells(self, x, n, pad=0):
+        """This process's slab of x, an array over the cells of the whole domain (n
+        along the cut axis, no ghosts), with `pad` more cells at each end taken
+        periodically. With one process too: the pad is then the periodic image."""
+        mine = self.part(n)
+        if self.size == 1 and pad == 0:
+            return x
+        index = torch.arange(mine.start - pad, mine.stop + pad, device=x.device) % n
+        return x.index_select(self.axis, index)
+
+    def over_all(self, x, op='sum'):
+        """The sum or the maximum over all processes of a number each of them has:
+        a 0-D tensor gives a 0-D tensor, a Python number a float."""
+        if self.size == 1:
+            return x
+        if torch.is_tensor(x):
+            return self.transport.reduce(x.detach().to(torch.float64).reshape(1).clone(), op)[0].to(x.dtype)
+        device = 'cuda' if isinstance(self.transport, NCCL) else 'cpu'
+        return float(self.transport.reduce(torch.full((1,), float(x), dtype=torch.float64, device=device), op)[0])
+
     def halo(self, *fields, width=1):
         """Fill the `width` ghost layers at both ends of the cut axis of each field
         with the neighbours' interior layers next to them, periodically. The fields
@@ -173,6 +202,22 @@ class Slabs:
     def largest(self, x):
         """The largest x over all processes, in place."""
         return self.transport.reduce(x, 'max')
+
+
+def fill_periodic(slabs, *fields):
+    """The ghost planes of x and y of each field: the periodic images, and along the
+    cut axis the neighbours' planes when `slabs` is on several processes. The fields
+    of one call must have the same dtype."""
+    cut = None if slabs is None or slabs.size == 1 else slabs.axis
+    if cut is not None:
+        slabs.halo(*fields)
+    for f in fields:        # the uncut axis last and over whole planes: that fills the corners
+        if cut != 0:
+            f[0] = f[-2]
+            f[-1] = f[1]
+        if cut != 1:
+            f[:, 0] = f[:, -2]
+            f[:, -1] = f[:, 1]
 
 
 def from_environment(rendezvous=None):

@@ -57,6 +57,39 @@ def _prepare(args):
     return path
 
 
+def _launch(gpus, config):
+    """One process per GPU, each with a slab of the domain (torchannel.parallel)."""
+    import socket
+    import subprocess
+
+    with socket.socket() as s:                      # a free port for them to meet at
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, TORCHANNEL_PROCESSES=str(len(gpus)),
+               TORCHANNEL_RENDEZVOUS=f"tcp://127.0.0.1:{port}")
+    processes = [subprocess.Popen([sys.executable, "-m", "torchannel.cli", config],
+                                  env=dict(env, TORCHANNEL_RANK=str(rank), CUDA_VISIBLE_DEVICES=gpu))
+                 for rank, gpu in enumerate(gpus)]
+    codes = [None] * len(processes)
+    try:
+        while None in codes:
+            for n, process in enumerate(processes):
+                if codes[n] is None:
+                    try:
+                        codes[n] = process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        continue
+                    if codes[n] != 0:               # the others would wait for it for ever
+                        for other in processes:
+                            if other.poll() is None:
+                                other.terminate()
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+    return max(abs(c) for c in codes if c is not None)
+
+
 def run(argv=None):
     """Run a simulation from a YAML config (``torchannel-run``)."""
     p = argparse.ArgumentParser(
@@ -71,6 +104,9 @@ def run(argv=None):
     p.add_argument("--reset-stats", action="store_true",
                    help="with --continue: discard existing statistics and start afresh")
     p.add_argument("--t-max", type=float, help="override time.t_max")
+    p.add_argument("--gpus", help="several GPUs, one process each, as their numbers: 0,1. "
+                                  "Under Slurm or Open MPI start the processes with srun or "
+                                  "mpirun instead, without this option")
     args = p.parse_args(argv)
 
     if not os.path.exists(args.config):
@@ -83,8 +119,19 @@ def run(argv=None):
 
     from torchannel.solver import ChannelFlow
 
+    if args.gpus and len(args.gpus.split(",")) > 1:
+        return _launch(args.gpus.split(","), _prepare(args))
+
+    from torchannel.parallel import from_environment
+
+    transport = from_environment()
+    if transport.rank > 0:                          # one voice: that of the first process
+        sys.stdout = open(os.devnull, "w")
     # Non-zero after a blow-up, so that a job script can stop there.
-    return 0 if ChannelFlow(config_file=_prepare(args)).run_simulation() else 1
+    done = ChannelFlow(config_file=_prepare(args), transport=transport).run_simulation()
+    if hasattr(transport, "close"):
+        transport.close()
+    return 0 if done else 1
 
 
 def stats(argv=None):

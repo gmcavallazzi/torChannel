@@ -5,7 +5,7 @@
 torChannel solves the incompressible Navier–Stokes equations on a staggered grid
 with second-order central finite differences in conservative form, AB2 or RK3 time
 stepping with implicit wall-normal diffusion, and an FFT-based pressure projection. It
-runs on a single GPU and is written entirely in Python: every field is a `torch.Tensor`,
+runs on one GPU, or on several for grids too large for one, and is written entirely in Python: every field is a `torch.Tensor`,
 and the operators are PyTorch code with Triton kernels for the most expensive ones on the
 GPU. The solver can be read, modified, and driven from a Python loop rather than only run
 as a batch job.
@@ -134,8 +134,9 @@ without buoyancy, in the plain channel or around obstacles, DNS or LES
 ([`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md#scalar)). No
 wall model — LES is wall-resolved, so the near-wall resolution burden is yours. No inflow/outflow or
 streamwise development.
-No flexible or moving immersed bodies. **Single GPU only** — there is no MPI or domain
-decomposition, which is the hard ceiling on problem size.
+No flexible or moving immersed bodies. Several GPUs are for memory, not for speed: one
+process per GPU with a slab of the domain each (`torchannel-run case.yaml --gpus 0,1`, see
+the [configuration guide](docs/CONFIG_GUIDE.md#several-gpus)), so far without statistics.
 
 ---
 

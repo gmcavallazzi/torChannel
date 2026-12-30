@@ -516,6 +516,35 @@ compute:
   pointwise agreement is not the test. Compare statistics (u_τ, U⁺, the stress
   profiles, the total-stress balance) over a converged window instead.
 
+### Several GPUs
+
+One process per GPU, each with a slab of the domain; the slabs are cut along x or y,
+never z. The purpose is memory: a grid that does not fit on one GPU. The steps are
+not much faster, because the pressure solve moves the whole right-hand side between
+the GPUs twice.
+
+```bash
+torchannel-run case.yaml --gpus 0,1          # one machine: starts a process per GPU
+srun -n 4 torchannel-run case.yaml           # Slurm (or mpirun): one task per GPU
+python -m torchannel.merge results_case      # afterwards: the slabs' files as one
+```
+
+```yaml
+compute:
+  slabs: auto           # the axis that is cut: "x", "y" or "auto" (the one with more points)
+```
+
+Each process writes into `<results_folder>/slab<rank>of<size>/`; `torchannel.merge`
+writes the field files of the whole domain into `<results_folder>`, the same as a run
+on one process, to plot or to start another run from (on any number of processes).
+A run on several processes gives the fields of the run on one to rounding.
+
+What works on several processes: AB2 and RK3, both pressure methods, obstacles, LES
+and the scalar. What does not yet: statistics (`n_stats` must be 0), the canopy, a
+wall velocity and `scheme: FE`; the scalar's `limited` scheme runs without its fused
+kernel and is slower. The start field and the obstacle mask are built for the whole
+domain in host memory by every process.
+
 ### GPU Requirements
 
 - NVIDIA GPU with CUDA support

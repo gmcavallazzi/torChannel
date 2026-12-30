@@ -32,6 +32,8 @@ import os
 import numpy as np
 import torch
 
+from torchannel.parallel import fill_periodic
+
 
 def velocity_gradient(u, v, w, nx, ny, nz, dx, dy, dz_c, dz_f):
     """All nine du_i/dx_j at the interior cell centres, as g[i][j].
@@ -195,7 +197,8 @@ class SubgridModel:
     """Owns nu_t and adds the SGS term to the explicit momentum RHS."""
 
     def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu,
-                 top_wall_bc_type, obstacles=None):
+                 top_wall_bc_type, obstacles=None, slabs=None):
+        self.slabs = slabs          # several processes: nx, ny are the slab's
         name = str(cfg.get("model", "wale")).lower()
         if name not in MODELS:
             raise ValueError(f"Unknown les.model: {name!r}. Choose from {sorted(MODELS)}")
@@ -242,8 +245,7 @@ class SubgridModel:
             nut = nut.masked_fill(self.solid, 0.0)
         n = self.nu_t
         n[1:-1, 1:-1, 1:-1] = nut
-        n[0] = n[-2];        n[-1] = n[1]
-        n[:, 0] = n[:, -2];  n[:, -1] = n[:, 1]
+        fill_periodic(self.slabs, n)
         # Odd reflection: exactly zero ON a no-slip wall. Even at a free-slip lid.
         n[:, :, 0] = -n[:, :, 1]
         n[:, :, -1] = n[:, :, -2] if self.top_wall_bc_type == 'neumann' else -n[:, :, -2]
