@@ -414,6 +414,7 @@ unless `buoyancy` is set: the vertical momentum then gets the acceleration
 scalar:
   enabled: true
   Sc: 1.0                                   # nu / diffusivity (Schmidt or Prandtl number)
+  Sc_t: 0.9                                 # nu_t / eddy diffusivity, with LES
   initial: 0.0                              # uniform starting value
   bottom: {type: dirichlet, value: 1.0}     # dirichlet: the value at the wall
   top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
@@ -421,8 +422,8 @@ scalar:
   reference: 0.0                            # the c that feels no buoyancy
 ```
 
-So far it runs with `time.scheme: AB2`, in the plain channel or with obstacles, not with LES
-or the canopy. Nothing crosses the surface of an obstacle (zero gradient there) and the
+So far it runs with `time.scheme: AB2`, with or without obstacles and LES, not with the
+canopy. With LES the diffusivity gains `nu_t / Sc_t`. Nothing crosses the surface of an obstacle (zero gradient there) and the
 scalar is zero inside. Advection is central and all the diffusion is explicit, so the scalar adds a limit
 to the time step (printed at start-up; an adaptive time step respects it). With buoyancy,
 keep the time step well below the period of the internal waves, `2 pi / sqrt(buoyancy dc/dz)`:

@@ -23,13 +23,17 @@ With obstacles nothing crosses a face of a solid cell: the fluxes there are cut,
 which is a zero-gradient condition on every building surface, and the scalar
 stays zero inside the solids.
 
-So far: AB2 only, with or without obstacles (no canopy or LES yet).
+With LES the diffusivity at each face gains nu_t / Sc_t, nu_t being the mean of
+the two cells.
+
+So far: AB2 only, with or without obstacles and LES (no canopy yet).
 
 Config::
 
     scalar:
       enabled: true
       Sc: 1.0                                   # nu / alpha
+      Sc_t: 0.9                                 # nu_t / eddy diffusivity (LES only)
       initial: 0.0                              # uniform starting value
       bottom: {type: dirichlet, value: 1.0}     # dirichlet (value) | neumann (dc/dz)
       top:    {type: neumann, value: 0.0}       # the default at both walls
@@ -48,6 +52,7 @@ class Scalar:
         self.nx, self.ny, self.nz = nx, ny, nz
         self.dx, self.dy = dx, dy
         self.alpha = nu / float(cfg.get('Sc', 1.0))
+        self._isct = 1.0 / float(cfg.get('Sc_t', 0.9))
         self.bc = []
         for side in ('bottom', 'top'):
             wall = cfg.get(side, {})
@@ -60,10 +65,9 @@ class Scalar:
         self._idx, self._idy = 1.0 / dx, 1.0 / dy
         self._idz_c = (1.0 / dz_c).to(dtype).view(1, 1, -1)     # nz+1 faces, walls included
         self._idz_f = (1.0 / dz_f).to(dtype).view(1, 1, -1)     # nz cells
+        self._rate = 4.0 * (1.0 / dx ** 2 + 1.0 / dy ** 2 + self._idz_f ** 2)   # per unit diffusivity
         self._dz_ghost = (float(dz_c[0]), float(dz_c[-1]))      # ghost centre to first centre
         self._vol = (dx * dy * dz_f).to(torch.float64).view(1, 1, -1)
-        rate = 4.0 * self.alpha * (1.0 / dx ** 2 + 1.0 / dy ** 2 + 1.0 / float(dz_f.min()) ** 2)
-        self._diffusive_rate = rate
 
         self.c = torch.full((nx + 2, ny + 2, nz + 2), float(cfg.get('initial', 0.0)),
                             device=device, dtype=dtype)
@@ -106,26 +110,32 @@ class Scalar:
         else:
             c[:, :, -1] = c[:, :, -2] + val_t * self._dz_ghost[1]
 
-    def rhs(self, u, v, w):
-        """-div(u c) + alpha lap(c) at the cell centres; the ghosts of c must be current."""
+    def rhs(self, u, v, w, nut=None):
+        """-div(u c) + div((alpha + nut / Sc_t) grad c) at the cell centres; the ghosts
+        of c, and of nut if given, must be current."""
         nx, ny, nz = self.nx, self.ny, self.nz
         c, a = self.c, self.alpha
         I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+
+        def diffusivity(lo, hi):
+            return a if nut is None else a + (0.5 * self._isct) * (nut[lo] + nut[hi])
+
         # advective minus diffusive flux at every face of the interior cells
-        lo, hi = c[:-1, J, K], c[1:, J, K]
-        fx = 0.5 * (lo + hi) * u[:, J, K] - (a * self._idx) * (hi - lo)
-        lo, hi = c[I, :-1, K], c[I, 1:, K]
-        fy = 0.5 * (lo + hi) * v[I, :, K] - (a * self._idy) * (hi - lo)
-        lo, hi = c[I, J, :-1], c[I, J, 1:]
-        fz = 0.5 * (lo + hi) * w[I, J, :] - a * self._idz_c * (hi - lo)
+        lo, hi = (slice(None, -1), J, K), (slice(1, None), J, K)
+        fx = 0.5 * (c[lo] + c[hi]) * u[:, J, K] - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
+        lo, hi = (I, slice(None, -1), K), (I, slice(1, None), K)
+        fy = 0.5 * (c[lo] + c[hi]) * v[I, :, K] - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
+        lo, hi = (I, J, slice(None, -1)), (I, J, slice(1, None))
+        fz = 0.5 * (c[lo] + c[hi]) * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
             fx, fy, fz = (f * m for f, m in zip((fx, fy, fz), self._open))
         return ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
                 + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
 
-    def step(self, u, v, w, dt):
-        """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity given."""
-        rhs = self.rhs(u, v, w)
+    def step(self, u, v, w, dt, nut=None):
+        """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity
+        (and eddy viscosity) given."""
+        rhs = self.rhs(u, v, w, nut)
         inner = self.c[1:-1, 1:-1, 1:-1]
         if self.force_w is not None:        # the two cells of each w node, at level n
             torch.add(inner[:, :, :-1], inner[:, :, 1:], out=self.force_w)
@@ -139,10 +149,13 @@ class Scalar:
             g = dt * self.buoyancy
             self.force_w.add_(inner[:, :, :-1]).add_(inner[:, :, 1:]).mul_(0.25 * g).sub_(g * self.reference)
 
-    def diffusive_dt(self, safety=0.5):
+    def diffusive_dt(self, nut=None, safety=0.5):
         """Largest stable dt of the explicit diffusion: AB2 is stable on the negative
         real axis down to -1, and the Laplacian's largest eigenvalue is 4 sum(1/d^2)."""
-        return safety / self._diffusive_rate
+        if nut is None:
+            return safety / (self.alpha * float(self._rate.max()))
+        k = self.alpha + self._isct * nut[1:-1, 1:-1, 1:-1]
+        return safety / float((k * self._rate).max())
 
     def total(self):
         """Volume integral of c."""

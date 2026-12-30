@@ -249,9 +249,11 @@ class SubgridModel:
         n[:, :, 0] = -n[:, :, 1]
         n[:, :, -1] = n[:, :, -2] if self.top_wall_bc_type == 'neumann' else -n[:, :, -2]
 
-    def add_rhs(self, u, v, w, rhs_u, rhs_v, rhs_w):
-        """Update nu_t and add the SGS force to the explicit RHS, in place."""
-        self.update(u, v, w)
+    def add_rhs(self, u, v, w, rhs_u, rhs_v, rhs_w, update=True):
+        """Update nu_t and add the SGS force to the explicit RHS, in place.
+        update=False when nu_t is already that of this velocity (the scalar asked first)."""
+        if update:
+            self.update(u, v, w)
         nx, ny, nz = self.nx, self.ny, self.nz
         *_, self._t13 = sgs_rhs(u, v, w, self.nu_t, *self._open, nx, ny, nz,
                                 self.dx, self.dy, self.dz_c, self.dz_f,

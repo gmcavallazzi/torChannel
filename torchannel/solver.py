@@ -367,6 +367,7 @@ class ChannelFlow:
     def _build_models(self, config):
         """The optional parts: obstacles, LES closure, canopy, scalar. None when disabled."""
         self.obstacles = self.sgs = self.canopy = self.canopy_drag = self.scalar = None
+        self._nut_is_current = False    # nu_t already that of this step's velocity
         on = {k: config.get(k, {}).get('enabled', False) for k in ('obstacles', 'les', 'canopy')}
         if on['obstacles'] and on['canopy']:
             raise ValueError("obstacles and canopy cannot both be enabled")
@@ -386,7 +387,7 @@ class ChannelFlow:
         if on['canopy']:
             self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
         if config.get('scalar', {}).get('enabled', False):
-            self._build_scalar(config['scalar'], [k for k in ('les', 'canopy') if on[k]])
+            self._build_scalar(config['scalar'], on['canopy'])
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -398,11 +399,11 @@ class ChannelFlow:
         else:
             self.delta = self.Lz / 2.0
 
-    def _build_scalar(self, cfg, others):
-        """The scalar: so far with AB2 only, with or without obstacles."""
-        if others or self.time_scheme != 'AB2':
+    def _build_scalar(self, cfg, canopy):
+        """The scalar: so far with AB2 only, with or without obstacles and LES."""
+        if canopy or self.time_scheme != 'AB2':
             raise ValueError("scalar needs time.scheme: AB2 and cannot yet be combined with "
-                             "les or canopy")
+                             "the canopy")
         from torchannel.scalar import Scalar
         solid = None if self.obstacles is None else self.obstacles.solid
         self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy,
@@ -820,7 +821,8 @@ class ChannelFlow:
         if self.sgs is not None:
             dt_new = min(dt_new, self.sgs.diffusive_dt())
         if self.scalar is not None:
-            dt_new = min(dt_new, self.scalar.diffusive_dt())
+            dt_new = min(dt_new, self.scalar.diffusive_dt(
+                None if self.sgs is None else self.sgs.nu_t))
 
         return dt_new
 
@@ -890,8 +892,7 @@ class ChannelFlow:
         dt_t = self._dt_t.fill_(dt)
         if self.obstacles is not None:
             return self._step_imex_obstacles(dt, dt_t)
-        if self.scalar is not None:
-            self.scalar.step(self.u, self.v, self.w, dt)    # with u^n, before it is advanced
+        self._step_scalar(dt)
         first = self.rhs_prev is None
         self._crank_nicolson_update(dt, dt_t, dt if first else 1.5 * dt, 0.0 if first else -0.5 * dt,
                                     slot='ab2_first' if first else 'ab2')
@@ -961,7 +962,8 @@ class ChannelFlow:
             return
         rhs = self._explicit_rhs(z_diffusion=False)
         if self.sgs is not None:
-            self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
+            self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
+            self._nut_is_current = False
         incr = self._increment(rhs, a_now, a_prev)
         self.rhs_prev = rhs
         if self.incremental_pressure:
@@ -1002,6 +1004,18 @@ class ChannelFlow:
             diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
                        self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
         return True
+
+    def _step_scalar(self, dt):
+        """Advance the scalar with u^n, before the velocity is, and with the nu_t of
+        u^n: the momentum step that follows then takes that nu_t as it is."""
+        if self.scalar is None:
+            return
+        nut = None
+        if self.sgs is not None:
+            self.sgs.update(self.u, self.v, self.w)
+            self._nut_is_current = True
+            nut = self.sgs.nu_t
+        self.scalar.step(self.u, self.v, self.w, dt, nut)
 
     def _add_buoyancy(self, incr_w):
         """The scalar's mid-step buoyancy into the increment of w, like a fixed force."""
@@ -1046,8 +1060,7 @@ class ChannelFlow:
         """The AB2 step with obstacles. Their masked Crank-Nicolson solve takes the
         explicit half at level n itself (lap_n), so the explicit update goes into u."""
         self.apply_bc_uvw()
-        if self.scalar is not None:
-            self.scalar.step(self.u, self.v, self.w, dt)    # with u^n, before it is advanced
+        self._step_scalar(dt)
         lap_n = self.obstacles.explicit_diffusion(self.u, self.v, self.w)
         self._advance_explicit(dt)
         self._add_buoyancy(self.w)
@@ -1102,7 +1115,8 @@ class ChannelFlow:
         """
         rhs = self._explicit_rhs(z_diffusion=False)
         if self.sgs is not None:
-            self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
+            self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
+            self._nut_is_current = False
         if self.rhs_prev is None:
             for q, h in zip((self.u, self.v, self.w), rhs):
                 q.add_(h, alpha=dt)

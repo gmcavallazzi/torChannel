@@ -243,9 +243,43 @@ def test_stratification_around_an_obstacle_comes_to_rest(tmp_path):
     assert max(float(f.abs().max()) for f in (flow.u, flow.v, flow.w)) < 5e-6
 
 
+# ---- LES
+
+def test_eddy_viscosity_adds_its_diffusivity():
+    """A uniform nu_t is the same thing as a larger molecular diffusivity."""
+    torch.manual_seed(2)
+    field = torch.rand(NX, NY, NZ)
+    walls = dict(bottom={"type": "dirichlet", "value": 1.0}, top={"type": "dirichlet", "value": 0.0})
+    with_nut, _ = _scalar(nu=1e-2, Sc=2.0, Sc_t=0.5, **walls)
+    plain, _ = _scalar(nu=1e-2, Sc=1.0 / (0.5 + 3.0 / 0.5), **walls)        # alpha = 0.005 + 0.03 / 0.5
+    for s in (with_nut, plain):
+        s.c[1:-1, 1:-1, 1:-1] = field
+        s.apply_bc()
+    u, v, w = _velocity()
+    nut = torch.full((NX + 2, NY + 2, NZ + 2), 0.03)
+    assert torch.allclose(with_nut.rhs(u, v, w, nut), plain.rhs(u, v, w), rtol=1e-12, atol=1e-12)
+    assert with_nut.diffusive_dt(nut) == pytest.approx(plain.diffusive_dt(), rel=1e-12)
+
+
+def test_les_computes_nu_t_once_per_step_and_the_flow_is_unchanged(tmp_path, monkeypatch):
+    les = {'enabled': True, 'model': 'wale'}
+    a = ChannelFlow(_config(tmp_path / 'a', les=les, scalar={'enabled': False}))
+    b = ChannelFlow(_config(tmp_path / 'b', les=les, scalar={'bottom': {'type': 'dirichlet', 'value': 1.0}}))
+    calls, update = [], b.sgs.update
+    monkeypatch.setattr(b.sgs, 'update', lambda *f: (calls.append(1), update(*f))[1])
+    for _ in range(5):
+        a.step_imex(5e-3), b.step_imex(5e-3)
+    assert len(calls) == 5
+    assert torch.equal(a.u, b.u) and torch.equal(a.w, b.w)
+    assert float(b.sgs.nu_t.max()) > 0.0 and float(b.scalar.c[1:-1, 1:-1, 1:-1].max()) > 0.0
+
+
 @pytest.mark.parametrize('sections', [
     {'time': {'scheme': 'RK3'}},
-    {'les': {'enabled': True, 'model': 'wale'}},
+    {'domain': {'Ly': 4.0, 'Lz': 1.0, 'stretching_type': 'double', 'z_transition': 0.25},
+     'grid': {'nz': 22, 'nz_canopy': 10, 'nz_outer': 12},
+     'boundary_conditions': {'top_wall': {'type': 'neumann'}},
+     'canopy': {'enabled': True, 'h': 0.25, 'n_fil_x': 4, 'n_fil_y': 4, 'seed': 1}},
 ])
 def test_what_the_scalar_cannot_do_yet_is_refused(tmp_path, sections):
     with pytest.raises(ValueError, match='scalar'):
