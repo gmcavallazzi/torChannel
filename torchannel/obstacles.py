@@ -98,11 +98,12 @@ class Obstacles:
     PAD = 2     # cells beyond a slab that its node tables depend on
 
     def __init__(self, cfg, nx, ny, nz, Lx, Ly, Lz, z_f, z_c, dz_c, dz_f,
-                 top_wall_bc_type, dtype=torch.float64, slabs=None):
+                 top_wall_bc_type, dtype=torch.float64, slabs=None, shade=None):
         """nx, ny, Lx, Ly are those of the whole domain. With `slabs` on several
         processes the mask is built for the whole domain and this object then keeps
         its slab: afterwards nx, ny and every table are the slab's, and the numbers
-        that describe the geometry (volumes, densities, h_max) the domain's."""
+        that describe the geometry (volumes, densities, h_max) the domain's. shade:
+        cells of the whole domain that stop the sun without being solid (Vegetation)."""
         self.nx, self.ny, self.nz = nx, ny, nz
         self.Lx, self.Ly, self.Lz = Lx, Ly, Lz
         self.dx, self.dy = Lx / nx, Ly / ny
@@ -124,7 +125,8 @@ class Obstacles:
         if cfg.get("sun"):
             from torchannel.surfaces import sun_direction, sunlit
             towards = sun_direction(cfg["sun"])
-            lit = sunlit(self.solid, self.dx, self.dy, z_f, towards, bool(cfg["sun"].get("periodic", False)))
+            opaque = self.solid if shade is None else self.solid | shade.to(self.solid.device)     # crowns of trees too
+            lit = sunlit(opaque, self.dx, self.dy, z_f, towards, bool(cfg["sun"].get("periodic", False)))
             if slabs is not None and slabs.size > 1:        # a shadow crosses the cuts: found on the whole, then cut
                 lit = slabs.of_cells(lit, (nx, ny)[slabs.axis])
             self.sun = (towards, lit.cpu())

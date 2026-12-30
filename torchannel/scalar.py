@@ -99,13 +99,14 @@ class Scalar:
 
     def __init__(self, cfg, nx, ny, nz, dx, dy, z_c, dz_c, dz_f, nu, device,
                  dtype=torch.float64, solid=None, solid_ghosted=None, slabs=None, whole=None,
-                 labels=None, solid_far=None, masks=None, sun=None):
+                 labels=None, solid_far=None, masks=None, sun=None, leaves=None):
         """With `slabs` on several processes nx, ny are those of this process's slab,
         `whole` = (nx, ny) of the domain, solid_ghosted is the solid with one more
         layer of cells around it in x and y (Obstacles.solid_ghosted) and solid_far its
         two layers beyond that along the cut (Obstacles.solid_far). labels: an
         integer per column of the whole domain, for `surfaces` (Obstacles.labels).
         sun: where the sun is and which cells see it (Obstacles.sun), for them too.
+        leaves: the Vegetation, for a scalar with a `vegetation` section.
         masks: a dict that the scalars of one flow share, where the fields made from
         the solid are kept: they are the same for all, and as large as the scalar."""
         self.nx, self.ny, self.nz = nx, ny, nz
@@ -174,6 +175,20 @@ class Scalar:
             self._fluid = self._fluid_ghosted[1:-1, 1:-1, 1:-1]
             self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
         self._read_sources(cfg.get('sources') or [], z_c)
+        self._leaves, self.leaves_take = None, None     # what the leaves of trees take up or exchange
+        if cfg.get('vegetation'):
+            if leaves is None:
+                raise ValueError("scalar.vegetation needs vegetation: {enabled: true}")
+            unknown = set(cfg['vegetation']) - {'deposition', 'exchange', 'value'}
+            if unknown:
+                raise ValueError(f"scalar.vegetation: unknown keys {sorted(unknown)}")
+            take, give = (float(cfg['vegetation'].get(k, 0.0)) for k in ('deposition', 'exchange'))
+            if take < 0.0 or give < 0.0 or take + give == 0.0:
+                raise ValueError("scalar.vegetation needs a positive deposition or exchange")
+            # c -> target at the rate (deposition + exchange) a: towards 0 and towards `value`
+            self._leaves = (leaves.cells, (take + give) * leaves.cell_a,
+                            give * float(cfg['vegetation'].get('value', 0.0)) / (take + give), leaves.cell_volume)
+            self.leaves_take = torch.zeros((), dtype=torch.float64, device=device)
         self.surfaces = None        # what crosses the buildings' faces and the ground
         if cfg.get('surfaces'):
             self.surfaces = Surfaces(cfg['surfaces'], self.alpha, nx, ny, nz, dx, dy, dz_f, device,
@@ -470,6 +485,13 @@ class Scalar:
                 inner[cells].mul_(1.0 - q).add_(q * value)
             else:                                   # the solid cells stay at zero
                 inner[cells].mul_(1.0 - q).add_(self._fluid[cells], alpha=q * value)
+        if self._leaves is not None:                # exact over the step, like a relax source in each cell
+            cells, rate, target, volume = self._leaves
+            flat = self.c.view(-1)
+            here = flat.index_select(0, cells)
+            new = torch.addcmul(here, torch.expm1(rate * (-dt)), here - target)
+            self.leaves_take = ((here - new).to(torch.float64) * volume).sum() / dt
+            flat.index_copy_(0, cells, new)
         if self.held is not None:
             self._hold_mean(inner)
         self.apply_bc()
@@ -551,6 +573,9 @@ class Scalar:
         out = {f'{tag}_mean': float(self._total()) / self._fluid_volume}
         if self.held is not None:
             out[f'{tag}_hold'] = float(self.shift) / self._last_dt if self._last_dt else 0.0
+        if self._leaves is not None:                # what the leaves take from the fluid per unit time
+            taken = self.leaves_take if self._cut is None else self.slabs.total(self.leaves_take.reshape(1).clone())[0]
+            out[f'{tag}_leaves'] = float(taken)
         if self.surfaces is not None:
             given = self.surfaces.fluxes(self.c)
             if self._cut is not None:

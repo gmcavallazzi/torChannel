@@ -576,6 +576,41 @@ and the others start from `initial`. The columns of `timeseries.npz` carry the n
 right-hand sides and one kernel call per evaluation: see the timings above.
 `examples/urban_cubes/config_heated.yaml` has a temperature and a tracer.
 
+### Vegetation (prototype)
+
+Trees are not solid: the air goes through a crown and is slowed by its leaves, which also
+take up or exchange what the air carries. `vegetation` gives the leaf area density `a`
+(one-sided leaf area per volume of air, 1 / length) and the drag coefficient of the leaves:
+
+```yaml
+vegetation:
+  enabled: true
+  drag: 0.2                 # du/dt = - drag a |u| u
+  shade: true               # with obstacles.sun: a cell with leaves stops the sun (default)
+  file: trees.npz           # `lad` (nx, ny, nz); or `height` (nx, ny), with `base` and `lad`
+  boxes:                    # and / or crowns as boxes: x0, x1, y0, y1, z0, z1, a
+    - [1.0, 1.2, 0.4, 0.6, 0.05, 0.12, 50.0]
+scalars:
+  - {name: tracer, vegetation: {deposition: 0.003}}             # dc/dt = - deposition a c
+  - {name: temperature, vegetation: {exchange: 0.01, value: 0.0}}   # dc/dt = exchange a (value - c)
+```
+
+A file with `height` holds the top of the crown per column of the whole domain (0: no
+tree), `base` where the crown starts and `lad` its leaf area density (numbers or arrays).
+`deposition` and `exchange` are velocities per unit leaf area. Both the drag and the
+exchange are applied cell by cell after the step they belong to, implicitly
+(`u / (1 + dt drag a |u|)`, and the exact decay of `c` towards its target), so they never
+limit the time step; they are first order in time. Leaves inside a building are dropped.
+With `obstacles.sun` the crowns cast shadows on the ground and the walls behind them
+(`lit` of `surfaces`). Grass is not this: it is ground with its own entry of `surfaces`,
+selected by `labels` (see Surfaces).
+
+`timeseries.npz` gets `veg_drag`, the streamwise momentum the leaves take per unit time
+(compare with `form_drag`, `fric_drag`), and `<scalar>_leaves`, what they take from each
+scalar per unit time. AB2 only; with or without obstacles, LES and several GPUs. No
+statistics of its own yet, no heat balance of the leaf (its temperature is given), no
+turbulence produced or broken up by the leaves in the subgrid model.
+
 ---
 
 ## Compute Device

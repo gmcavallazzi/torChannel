@@ -385,13 +385,25 @@ class ChannelFlow:
             if on['canopy'] or self.time_scheme == 'FE':
                 raise NotImplementedError("several processes cannot run the canopy or time.scheme: FE")
 
+        self.vegetation = None
+        if config.get('vegetation', {}).get('enabled', False):      # before the obstacles: its crowns cast shadows
+            if on['canopy'] or self.time_scheme != 'AB2':
+                raise ValueError("vegetation needs time.scheme: AB2 and cannot be combined with the canopy")
+            from torchannel.vegetation import Vegetation
+            self.vegetation = Vegetation(config['vegetation'], self.nx_all, self.ny_all, self.nz, self.Lx,
+                                         self.Ly, self.z_c, self.dz_f, self.device, self.dtype, slabs=self.slabs)
         if on['obstacles']:
             from torchannel.obstacles import Obstacles
             self.obstacles = Obstacles(config['obstacles'], self.nx_all, self.ny_all, self.nz,
                                        self.Lx, self.Ly, self.Lz, self.z_f, self.z_c,
                                        self.dz_c, self.dz_f, self.top_wall_bc_type,
-                                       dtype=self.dtype, slabs=self.slabs)
+                                       dtype=self.dtype, slabs=self.slabs,
+                                       shade=None if self.vegetation is None else self.vegetation.opaque)
             self.obstacles.save_geometry(self.results_folder)
+        if self.vegetation is not None:
+            self.vegetation.attach(self.nx, self.ny, self.nz,
+                                   None if self.obstacles is None else self.obstacles.solid_ghosted)
+            print(self.vegetation.describe(), flush=True)
         if on['les']:                               # needs to know about the obstacles
             from torchannel.les import SubgridModel
             self.sgs = SubgridModel(config['les'], self.nx, self.ny, self.nz,
@@ -444,7 +456,7 @@ class ChannelFlow:
                         self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
                         solid=solid, solid_ghosted=ghosted, slabs=self.slabs,
                         whole=(self.nx_all, self.ny_all), labels=labels, solid_far=far,
-                        masks=self._scalar_masks, sun=sun)
+                        masks=self._scalar_masks, sun=sun, leaves=self.vegetation)
         if self.scalars:
             scalar.key, scalar.stats_file = f'c_{scalar.name}', f'scalar_stats_{scalar.name}.npz'
         self.scalars.append(scalar)
@@ -997,9 +1009,19 @@ class ChannelFlow:
                                     slot='ab2_first' if first else 'ab2')
         if self.canopy is not None:
             self._force_canopy(dt_t)
+        self._leaf_drag(dt)
         self._force_and_project(dt, dt_t)
         self.apply_bc_uvw()
         return self._bulk_velocity(), self.forcing
+
+    def _leaf_drag(self, dt):
+        """The drag of the leaves, between the implicit diffusion and the projection: it
+        reads the neighbours of each node, so the ghosts are filled before, and after
+        for the divergence."""
+        if self.vegetation is not None:
+            self.apply_bc_uvw()
+            self.vegetation.drag_(self.u, self.v, self.w, dt)
+            self.apply_bc_uvw()
 
     def _force_and_project(self, dt, dt_t):
         """Bulk forcing, projection, pressure update: the end of a step or substep.
@@ -1169,6 +1191,7 @@ class ChannelFlow:
         f_lag = self._apply_lagged_force(dt)
         self.apply_bc_uvw()
         self._diffuse_z(dt, dt_t, lap_n)
+        self._leaf_drag(dt)
         p_corr = self._force_and_project_obstacles(dt, dt_t, f_lag)
         self.p = self.p + p_corr if self.incremental_pressure else p_corr
         self.apply_bc_uvw()
@@ -1299,6 +1322,8 @@ class ChannelFlow:
                    'FE': self.step_forward_euler}[self.time_scheme]
         header = self._print_header()
         extra = () if self.obstacles is None else ('form_drag', 'fric_drag')
+        if self.vegetation is not None:
+            extra += ('veg_drag',)
         for scalar in self.scalars:
             extra += scalar.columns()
         series = TimeSeries(os.path.join(self.results_folder, 'timeseries.npz'), extra=extra)
@@ -1401,6 +1426,8 @@ class ChannelFlow:
             print(f"  momentum balance: f*delta/tau_wall = {balance:.6f}", flush=True)
         for scalar in self.scalars:                 # in timeseries.npz, not in the printed row
             diag.update(scalar.diagnostics())
+        if self.vegetation is not None:
+            diag.update(self.vegetation.diagnostics())
         return diag
 
     def _print_row(self, diag):
