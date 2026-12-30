@@ -372,7 +372,7 @@ def main():
     u, v, w, z_c, z_f, Lx, Ly, time, step = load_fields(args.field_file)
 
     # Infer grid dimensions from field shapes
-    # From initflow.py: u=(nx+1, ny+2, nz+2), v=(nx+2, ny+1, nz+2), w=(nx+2, ny+2, nz+1)
+    # In the field file: u=(nx+1, ny+2, nz+2), v=(nx+2, ny+1, nz+2), w=(nx+2, ny+2, nz+1)
     nx = u.shape[0] - 1  # u has nx+1 in x (staggered)
     ny = u.shape[1] - 2  # u has ny+2 (ghost cells in y)
     nz = w.shape[2] - 1  # w has nz+1 in z (staggered)

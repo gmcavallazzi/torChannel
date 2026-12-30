@@ -140,8 +140,8 @@ Velocity components are stored at cell faces:
 ### Array Dimensions
 
 Including ghost cells:
-- u: (nx+1, ny+2, nz+2)
-- v: (nx+2, ny+1, nz+2)
+- u: (nx+2, ny+2, nz+2)
+- v: (nx+2, ny+2, nz+2)
 - w: (nx+2, ny+2, nz+1)
 - p: (nx+2, ny+2, nz+2)
 

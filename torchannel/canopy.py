@@ -212,11 +212,11 @@ class RigidCanopyIBM:
             # u[i, j, k]: x-face i at i*dx (canonical 1..nx), y-center, z-center
             z_vol = torch.cat([torch.zeros(1, device=self.device), self.dz_f,
                                torch.zeros(1, device=self.device)])
-            return 'face', 'center', self.z_c, z_vol, (1, nz), (nx + 1, ny + 2, nz + 2)
+            return 'face', 'center', self.z_c, z_vol, (1, nz), (nx + 2, ny + 2, nz + 2)
         if comp == 'v':
             z_vol = torch.cat([torch.zeros(1, device=self.device), self.dz_f,
                                torch.zeros(1, device=self.device)])
-            return 'center', 'face', self.z_c, z_vol, (1, nz), (nx + 2, ny + 1, nz + 2)
+            return 'center', 'face', self.z_c, z_vol, (1, nz), (nx + 2, ny + 2, nz + 2)
         if comp == 'w':
             # w[i, j, k]: z-face k at z_f[k]; k=0 and k=nz are the walls (w=0 there,
             # excluded — spreading into them would be wiped by the BCs)

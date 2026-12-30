@@ -28,11 +28,10 @@ def diffusion_u(u: torch.Tensor, nx: int, ny: int, nz: int,
     # Second derivative in x (uniform spacing, periodic)
     # u is staggered in x, indices 0..nx. u[0]=u[nx].
     # Construct extended u in x: [u[0]...u[nx], u[1]]
-    u_ext_x = torch.cat([u, u[1:2, :, :]], dim=0)
     
-    d2u_dx2 = (u_ext_x[2:nx+2, 1:ny+1, 1:nz+1] -
-               2*u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] +
-               u_ext_x[0:nx, 1:ny+1, 1:nz+1]) / dx**2
+    d2u_dx2 = (u[2:nx+2, 1:ny+1, 1:nz+1] -
+               2*u[1:nx+1, 1:ny+1, 1:nz+1] +
+               u[0:nx, 1:ny+1, 1:nz+1]) / dx**2
 
     # Second derivative in y (uniform spacing)
     # u is NOT staggered in y. Indices 0..ny+1. Ghosts at 0, ny+1.
@@ -74,11 +73,10 @@ def diffusion_v(v: torch.Tensor, nx: int, ny: int, nz: int,
     # Second derivative in y (uniform spacing, periodic)
     # v is staggered in y, indices 0..ny. v[0]=v[ny].
     # Construct extended v in y: [v[0]...v[ny], v[1]]
-    v_ext_y = torch.cat([v, v[:, 1:2, :]], dim=1)
 
-    d2v_dy2 = (v_ext_y[1:nx+1, 2:ny+2, 1:nz+1] -
-               2*v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] +
-               v_ext_y[1:nx+1, 0:ny, 1:nz+1]) / dy**2
+    d2v_dy2 = (v[1:nx+1, 2:ny+2, 1:nz+1] -
+               2*v[1:nx+1, 1:ny+1, 1:nz+1] +
+               v[1:nx+1, 0:ny, 1:nz+1]) / dy**2
 
     # Second derivative in z (stretched grid, non-uniform spacing)
     # v is at cell centers. Same as u.
@@ -134,39 +132,36 @@ def advection_u(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
     Compute advection term for u-component using conservative flux form
     JIT-compiled for GPU performance
 
-    Evaluated on x-faces i = 1..nx, which is EVERY distinct face. u is stored
-    with shape nx+1 and u[0] is the periodic ghost of u[nx] (apply_bc_all does
-    ``u[0] = u[-1]``), so i = nx is a physical face, not a halo. Computing only
-    1..nx-1 leaves that plane without advection: the operator then fails to
-    telescope and injects a spurious 1/nx of the streamwise momentum budget.
-    Face nx needs a right neighbour, hence the one-column periodic extension
-    ``ue[nx+1] == u[1]``; v and w already carry that ghost at index nx+1.
+    Evaluated on x-faces i = 1..nx, which is EVERY distinct face: u[0] is the
+    periodic ghost of u[nx] and u[nx+1] that of u[1] (apply_bc_all), so i = nx is a
+    physical face, not a halo. Computing only 1..nx-1 leaves that plane without
+    advection: the operator then fails to telescope and injects a spurious 1/nx of
+    the streamwise momentum budget.
     """
     adv_u = torch.zeros_like(u)
-    ue = torch.cat([u, u[1:2, :, :]], dim=0)
 
     # d(uu)/dx: u already at x-faces, interpolate to get u at face centers
-    u_interp = 0.5 * (ue[1:nx+1, 1:ny+1, 1:nz+1] + ue[2:nx+2, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[2:nx+2, 1:ny+1, 1:nz+1])
     uu_right = u_interp * u_interp # Fixed: symmetric flux
-    u_interp = 0.5 * (ue[0:nx, 1:ny+1, 1:nz+1] + ue[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     uu_left = u_interp * u_interp # Fixed: symmetric flux
     duudx = (uu_right - uu_left) / dx
 
     # d(vu)/dy: v at y-faces, interpolate in x only to get v at u-location
     v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_y = 0.5 * (ue[1:nx+1, 1:ny+1, 1:nz+1] + ue[1:nx+1, 2:ny+2, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
     vu_top = v_interp * u_interp_y
     v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[2:nx+2, 0:ny, 1:nz+1])
-    u_interp_y = 0.5 * (ue[1:nx+1, 0:ny, 1:nz+1] + ue[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 0:ny, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     vu_bottom = v_interp * u_interp_y
     dvudy = (vu_top - vu_bottom) / dy
 
     # d(wu)/dz: w at z-faces, interpolate in x only to get w at u-location
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_z = 0.5 * (ue[1:nx+1, 1:ny+1, 1:nz+1] + ue[1:nx+1, 1:ny+1, 2:nz+2])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 2:nz+2])
     wu_top = w_interp * u_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[2:nx+2, 1:ny+1, 0:nz])
-    u_interp_z = 0.5 * (ue[1:nx+1, 1:ny+1, 0:nz] + ue[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 0:nz] + u[1:nx+1, 1:ny+1, 1:nz+1])
     wu_bottom = w_interp * u_interp_z
 
     dz_avg = dz_f[0:nz].view(1, 1, -1)
@@ -186,34 +181,33 @@ def advection_v(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor,
 
     Evaluated on y-faces j = 1..ny -- the same argument as advection_u, one axis
     over. v has shape ny+1 in y and v[:, 0] is the periodic ghost of v[:, ny],
-    so j = ny is a physical face and must be advected. ``ve[:, ny+1] == v[:, 1]``
+    so j = ny is a physical face and must be advected. ``v[:, ny+1] == v[:, 1]``
     supplies its upper neighbour.
     """
     adv_v = torch.zeros_like(v)
-    ve = torch.cat([v, v[:, 1:2, :]], dim=1)
 
     # d(uv)/dx: u at x-faces, interpolate in y only to get u at v-location
     u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (ve[1:nx+1, 1:ny+1, 1:nz+1] + ve[2:nx+2, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
     uv_right = u_interp * v_interp_x
     u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[0:nx, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (ve[0:nx, 1:ny+1, 1:nz+1] + ve[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[0:nx, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     uv_left = u_interp * v_interp_x
     duvdx = (uv_right - uv_left) / dx
 
     # d(vv)/dy: v already at y-faces, interpolate to get v at face centers
-    v_interp = 0.5 * (ve[1:nx+1, 1:ny+1, 1:nz+1] + ve[1:nx+1, 2:ny+2, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 2:ny+2, 1:nz+1])
     vv_top = v_interp * v_interp # Fixed: symmetric flux
-    v_interp = 0.5 * (ve[1:nx+1, 0:ny, 1:nz+1] + ve[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     vv_bottom = v_interp * v_interp # Fixed: symmetric flux
     dvvdy = (vv_top - vv_bottom) / dy
 
     # d(wv)/dz: w at z-faces, interpolate in y only to get w at v-location
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_z = 0.5 * (ve[1:nx+1, 1:ny+1, 1:nz+1] + ve[1:nx+1, 1:ny+1, 2:nz+2])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 2:nz+2])
     wv_top = w_interp * v_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[1:nx+1, 2:ny+2, 0:nz])
-    v_interp_z = 0.5 * (ve[1:nx+1, 1:ny+1, 0:nz] + ve[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 0:nz] + v[1:nx+1, 1:ny+1, 1:nz+1])
     wv_bottom = w_interp * v_interp_z
 
     dz_avg = dz_f[0:nz].view(1, 1, -1)
@@ -280,10 +274,9 @@ def diffusion_xy_u(u: torch.Tensor, nx: int, ny: int, nz: int,
     diff_u = torch.zeros_like(u)
 
     # Second derivative in x (uniform spacing, periodic)
-    u_ext_x = torch.cat([u, u[1:2, :, :]], dim=0)
-    d2u_dx2 = (u_ext_x[2:nx+2, 1:ny+1, 1:nz+1] -
-               2*u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] +
-               u_ext_x[0:nx, 1:ny+1, 1:nz+1]) / dx**2
+    d2u_dx2 = (u[2:nx+2, 1:ny+1, 1:nz+1] -
+               2*u[1:nx+1, 1:ny+1, 1:nz+1] +
+               u[0:nx, 1:ny+1, 1:nz+1]) / dx**2
 
     # Second derivative in y (uniform spacing)
     d2u_dy2 = (u[1:nx+1, 2:ny+2, 1:nz+1] -
@@ -311,10 +304,9 @@ def diffusion_xy_v(v: torch.Tensor, nx: int, ny: int, nz: int,
                v[0:nx, 1:ny+1, 1:nz+1]) / dx**2
 
     # Second derivative in y (uniform spacing, periodic)
-    v_ext_y = torch.cat([v, v[:, 1:2, :]], dim=1)
-    d2v_dy2 = (v_ext_y[1:nx+1, 2:ny+2, 1:nz+1] -
-               2*v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] +
-               v_ext_y[1:nx+1, 0:ny, 1:nz+1]) / dy**2
+    d2v_dy2 = (v[1:nx+1, 2:ny+2, 1:nz+1] -
+               2*v[1:nx+1, 1:ny+1, 1:nz+1] +
+               v[1:nx+1, 0:ny, 1:nz+1]) / dy**2
 
     diff_v[1:nx+1, 1:ny+1, 1:nz+1] = nu * (d2v_dx2 + d2v_dy2)
 
@@ -498,30 +490,29 @@ def compute_momentum_rhs_fused_v2(
     # Computed on ALL x-faces [1:nx+1, 1:ny+1, 1:nz+1]. u[0] is the periodic
     # ghost of u[nx], so face nx is physical and skipping it breaks the
     # telescoping of the flux form (see advection_u).
-    u_ext_x = torch.cat([u, u[1:2, :, :]], dim=0)
 
     # d(uu)/dx
-    u_interp = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[2:nx+2, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[2:nx+2, 1:ny+1, 1:nz+1])
     uu_right = u_interp * u_interp
-    u_interp = 0.5 * (u_ext_x[0:nx, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     uu_left = u_interp * u_interp
     duudx = (uu_right - uu_left) * dx_inv
 
     # d(vu)/dy
     v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_y = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 2:ny+2, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
     vu_top = v_interp * u_interp_y
     v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[2:nx+2, 0:ny, 1:nz+1])
-    u_interp_y = 0.5 * (u_ext_x[1:nx+1, 0:ny, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 0:ny, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     vu_bottom = v_interp * u_interp_y
     dvudy = (vu_top - vu_bottom) * dy_inv
 
     # d(wu)/dz
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_z = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 2:nz+2])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 2:nz+2])
     wu_top = w_interp * u_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[2:nx+2, 1:ny+1, 0:nz])
-    u_interp_z = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 0:nz] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 0:nz] + u[1:nx+1, 1:ny+1, 1:nz+1])
     wu_bottom = w_interp * u_interp_z
     dz_avg = dz_f_inv[0, 0, 0:nz]
     dwudz = (wu_top - wu_bottom) * dz_avg
@@ -532,9 +523,9 @@ def compute_momentum_rhs_fused_v2(
     # Computed on [1:nx+1, 1:ny+1, 1:nz+1], the same faces as the advection
 
     # d2u/dx2 - periodic
-    d2u_dx2 = (u_ext_x[2:nx+2, 1:ny+1, 1:nz+1] -
-               2.0 * u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] +
-               u_ext_x[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
+    d2u_dx2 = (u[2:nx+2, 1:ny+1, 1:nz+1] -
+               2.0 * u[1:nx+1, 1:ny+1, 1:nz+1] +
+               u[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
 
     # d2u/dy2
     d2u_dy2 = (u[1:nx+1, 2:ny+2, 1:nz+1] -
@@ -559,30 +550,29 @@ def compute_momentum_rhs_fused_v2(
 
     # --- ADVECTION: d(uv)/dx + d(vv)/dy + d(wv)/dz ---
     # Computed on ALL y-faces [1:nx+1, 1:ny+1, 1:nz+1] (see advection_v)
-    v_ext_y = torch.cat([v, v[:, 1:2, :]], dim=1)
 
     # d(uv)/dx
     u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[2:nx+2, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
     uv_right = u_interp * v_interp_x
     u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[0:nx, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (v_ext_y[0:nx, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[0:nx, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     uv_left = u_interp * v_interp_x
     duvdx = (uv_right - uv_left) * dx_inv
 
     # d(vv)/dy
-    v_interp = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 2:ny+2, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 2:ny+2, 1:nz+1])
     vv_top = v_interp * v_interp
-    v_interp = 0.5 * (v_ext_y[1:nx+1, 0:ny, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     vv_bottom = v_interp * v_interp
     dvvdy = (vv_top - vv_bottom) * dy_inv
 
     # d(wv)/dz
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_z = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 2:nz+2])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 2:nz+2])
     wv_top = w_interp * v_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[1:nx+1, 2:ny+2, 0:nz])
-    v_interp_z = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 0:nz] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 0:nz] + v[1:nx+1, 1:ny+1, 1:nz+1])
     wv_bottom = w_interp * v_interp_z
     dz_avg = dz_f_inv[0, 0, 0:nz]
     dwvdz = (wv_top - wv_bottom) * dz_avg
@@ -598,9 +588,9 @@ def compute_momentum_rhs_fused_v2(
                v[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
 
     # d2v/dy2 - periodic
-    d2v_dy2 = (v_ext_y[1:nx+1, 2:ny+2, 1:nz+1] -
-               2.0 * v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] +
-               v_ext_y[1:nx+1, 0:ny, 1:nz+1]) * nu_dy2
+    d2v_dy2 = (v[1:nx+1, 2:ny+2, 1:nz+1] -
+               2.0 * v[1:nx+1, 1:ny+1, 1:nz+1] +
+               v[1:nx+1, 0:ny, 1:nz+1]) * nu_dy2
 
     # d2v/dz2 - non-uniform grid (same indexing as u)
     d2v_dz2 = nu * ((v[1:nx+1, 1:ny+1, 2:nz+2] - v[1:nx+1, 1:ny+1, 1:nz+1]) * dz_right -
@@ -716,30 +706,29 @@ def _momentum_rhs_imex(
     # On ALL x-faces [1:nx+1]: u[0] is the periodic ghost of u[nx], so face nx
     # is physical. Omitting it costs the flux form its telescoping property and
     # leaks ~1/nx of the streamwise momentum budget (see advection_u).
-    u_ext_x = torch.cat([u, u[1:2, :, :]], dim=0)
 
     # d(uu)/dx
-    u_interp = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[2:nx+2, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[2:nx+2, 1:ny+1, 1:nz+1])
     uu_right = u_interp * u_interp
-    u_interp = 0.5 * (u_ext_x[0:nx, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     uu_left = u_interp * u_interp
     duudx = (uu_right - uu_left) * dx_inv
 
     # d(vu)/dy
     v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_y = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 2:ny+2, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
     vu_top = v_interp * u_interp_y
     v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[2:nx+2, 0:ny, 1:nz+1])
-    u_interp_y = 0.5 * (u_ext_x[1:nx+1, 0:ny, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_y = 0.5 * (u[1:nx+1, 0:ny, 1:nz+1] + u[1:nx+1, 1:ny+1, 1:nz+1])
     vu_bottom = v_interp * u_interp_y
     dvudy = (vu_top - vu_bottom) * dy_inv
 
     # d(wu)/dz
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[2:nx+2, 1:ny+1, 1:nz+1])
-    u_interp_z = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] + u_ext_x[1:nx+1, 1:ny+1, 2:nz+2])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 1:ny+1, 2:nz+2])
     wu_top = w_interp * u_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[2:nx+2, 1:ny+1, 0:nz])
-    u_interp_z = 0.5 * (u_ext_x[1:nx+1, 1:ny+1, 0:nz] + u_ext_x[1:nx+1, 1:ny+1, 1:nz+1])
+    u_interp_z = 0.5 * (u[1:nx+1, 1:ny+1, 0:nz] + u[1:nx+1, 1:ny+1, 1:nz+1])
     wu_bottom = w_interp * u_interp_z
     dz_avg = dz_f_inv[0, 0, 0:nz]
     dwudz = (wu_top - wu_bottom) * dz_avg
@@ -749,9 +738,9 @@ def _momentum_rhs_imex(
     # --- XY-DIFFUSION ONLY (no Z-diffusion) ---
 
     # d2u/dx2 - periodic
-    d2u_dx2 = (u_ext_x[2:nx+2, 1:ny+1, 1:nz+1] -
-               2.0 * u_ext_x[1:nx+1, 1:ny+1, 1:nz+1] +
-               u_ext_x[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
+    d2u_dx2 = (u[2:nx+2, 1:ny+1, 1:nz+1] -
+               2.0 * u[1:nx+1, 1:ny+1, 1:nz+1] +
+               u[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
 
     # d2u/dy2
     d2u_dy2 = (u[1:nx+1, 2:ny+2, 1:nz+1] -
@@ -769,30 +758,29 @@ def _momentum_rhs_imex(
 
     # --- ADVECTION ---
     # On ALL y-faces [1:ny+1] -- same reasoning as the u block, one axis over.
-    v_ext_y = torch.cat([v, v[:, 1:2, :]], dim=1)
 
     # d(uv)/dx
     u_interp = 0.5 * (u[1:nx+1, 1:ny+1, 1:nz+1] + u[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[2:nx+2, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[2:nx+2, 1:ny+1, 1:nz+1])
     uv_right = u_interp * v_interp_x
     u_interp = 0.5 * (u[0:nx, 1:ny+1, 1:nz+1] + u[0:nx, 2:ny+2, 1:nz+1])
-    v_interp_x = 0.5 * (v_ext_y[0:nx, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_x = 0.5 * (v[0:nx, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     uv_left = u_interp * v_interp_x
     duvdx = (uv_right - uv_left) * dx_inv
 
     # d(vv)/dy
-    v_interp = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 2:ny+2, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 2:ny+2, 1:nz+1])
     vv_top = v_interp * v_interp
-    v_interp = 0.5 * (v_ext_y[1:nx+1, 0:ny, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp = 0.5 * (v[1:nx+1, 0:ny, 1:nz+1] + v[1:nx+1, 1:ny+1, 1:nz+1])
     vv_bottom = v_interp * v_interp
     dvvdy = (vv_top - vv_bottom) * dy_inv
 
     # d(wv)/dz
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 1:nz+1] + w[1:nx+1, 2:ny+2, 1:nz+1])
-    v_interp_z = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] + v_ext_y[1:nx+1, 1:ny+1, 2:nz+2])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 1:nz+1] + v[1:nx+1, 1:ny+1, 2:nz+2])
     wv_top = w_interp * v_interp_z
     w_interp = 0.5 * (w[1:nx+1, 1:ny+1, 0:nz] + w[1:nx+1, 2:ny+2, 0:nz])
-    v_interp_z = 0.5 * (v_ext_y[1:nx+1, 1:ny+1, 0:nz] + v_ext_y[1:nx+1, 1:ny+1, 1:nz+1])
+    v_interp_z = 0.5 * (v[1:nx+1, 1:ny+1, 0:nz] + v[1:nx+1, 1:ny+1, 1:nz+1])
     wv_bottom = w_interp * v_interp_z
     dz_avg = dz_f_inv[0, 0, 0:nz]
     dwvdz = (wv_top - wv_bottom) * dz_avg
@@ -807,9 +795,9 @@ def _momentum_rhs_imex(
                v[0:nx, 1:ny+1, 1:nz+1]) * nu_dx2
 
     # d2v/dy2 - periodic
-    d2v_dy2 = (v_ext_y[1:nx+1, 2:ny+2, 1:nz+1] -
-               2.0 * v_ext_y[1:nx+1, 1:ny+1, 1:nz+1] +
-               v_ext_y[1:nx+1, 0:ny, 1:nz+1]) * nu_dy2
+    d2v_dy2 = (v[1:nx+1, 2:ny+2, 1:nz+1] -
+               2.0 * v[1:nx+1, 1:ny+1, 1:nz+1] +
+               v[1:nx+1, 0:ny, 1:nz+1]) * nu_dy2
 
     diffusion_xy_v = d2v_dx2 + d2v_dy2  # Note: NO d2v_dz2
 

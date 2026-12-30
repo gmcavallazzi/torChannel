@@ -13,6 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel.obstacles import Obstacles
 from torchannel.operators import solve_implicit_diffusion_u, solve_implicit_diffusion_v
 from torchannel.solver import ChannelFlow, apply_bc_all
@@ -102,7 +108,7 @@ def test_masked_solve_matches_the_channel_solve_away_from_solids(top):
     ob = _obstacles({"type": "boxes", "boxes": [[0.0, 1.0, 0.0, 1.0, 0.0, 1.0]]},
                     stretching="bottom", top=top)
     torch.manual_seed(0)
-    u, v, w = torch.randn(nx + 1, ny + 2, nz + 2), torch.randn(nx + 2, ny + 1, nz + 2), \
+    u, v, w = _fx(torch.randn(nx + 1, ny + 2, nz + 2)), _fy(torch.randn(nx + 2, ny + 1, nz + 2)), \
         torch.randn(nx + 2, ny + 2, nz + 1)
     apply_bc_all(u, v, w, top)
     dt, nu = torch.tensor(0.02), 0.7

@@ -3,9 +3,8 @@
 * `momentum_rhs_imex_`: advection (divergence form) + xy-diffusion of u, v, w,
   the same arithmetic as operators._momentum_rhs_imex, in ONE kernel that reads
   the three ghosted fields and writes the interiors of the three right-hand
-  sides. In PyTorch + Inductor the same thing allocates zeroed outputs, copies the
-  fields to append the periodic seam (torch.cat), and splits into several
-  kernels with temporaries.
+  sides. In PyTorch + Inductor the same thing allocates zeroed outputs and splits
+  into several kernels with temporaries.
   Optionally also the explicit increment of the Crank-Nicolson step,
   A = a N + b N_prev - dt grad p (+ dt f), into N_prev's storage.
 * `project_`: u <- u - dt grad p for the three components in one kernel.
@@ -15,8 +14,9 @@
 * `copy_`: a copy between memory layouts (a transpose), in tiles.
 
 Layout: z contiguous, one program per (x index, tile of BJ y x BK z). Neighbours
-come through the caches. The periodic seam (u[nx+1] == u[1], v[:, ny+1] == v[:, 1],
-see CLAUDE.md) is index arithmetic, not a copy.
+come through the caches. Every field has a ghost plane at both ends of x and y (u at 0
+and nx+1, v at 0 and ny+1 too), so the kernels never wrap an index: the planes are
+periodic images on one GPU and the neighbours' on several.
 
 All spacings enter as reciprocals and the kernels only multiply: fp64 division is
 slow on the GB10 (CLAUDE.md). Arithmetic in the fields' dtype. Scalar constants go
@@ -73,8 +73,6 @@ if _HAVE_TRITON:
         jp, jm, kp, km = j + 1, j - 1, k + 1, k - 1
         ip = i + 1
         im = i - 1
-        ipu = tl.where(i < nx, i + 1, 1)                          # u[nx+1] == u[1]
-        jpv = tl.where(j < ny, j + 1, 1)                          # v[:, ny+1] == v[:, 1]
         cz = 0.25 * tl.load(idzf + km, mask=k <= nz, other=0.0)[None, :]      # u, v rows
         czw = 0.25 * tl.load(idzc + k, mask=k <= nz - 1, other=0.0)[None, :]  # w rows
 
@@ -107,7 +105,7 @@ if _HAVE_TRITON:
         eyz_jm = (_ld(v, vs0, vs1, i, jm, k, mw) + _ld(v, vs0, vs1, i, jm, kp, mw)) * (w_ym + wc)
 
         # ---- u at its x-face i
-        uxp = _ld(u, us0, us1, ipu, j, k, m)
+        uxp = _ld(u, us0, us1, ip, j, k, m)
         uxm = _ld(u, us0, us1, im, j, k, m)
         sx = uxp + uxm
         adv = (cx * (uxp - uxm) * (sx + 2.0 * uc)
@@ -118,7 +116,7 @@ if _HAVE_TRITON:
             tl.store(ru + i * rus0 + j[:, None] * rus1 + k[None, :], n_u, mask=m)
 
         # ---- v at its y-face j
-        vyp = _ld(v, vs0, vs1, i, jpv, k, m)
+        vyp = _ld(v, vs0, vs1, i, jp, k, m)
         vym = _ld(v, vs0, vs1, i, jm, k, m)
         sy = vyp + vym
         adv = (cx * (exy - exy_im) + cy * (vyp - vym) * (sy + 2.0 * vc)

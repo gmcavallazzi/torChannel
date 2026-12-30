@@ -122,7 +122,7 @@ def test_canopy_markers_sit_where_the_grid_says(tmp_path):
     """
     flow = ChannelFlow(_canopy_config(tmp_path))
     ibm, dx, dy = flow.canopy, flow.dx, flow.dy
-    face = lambda n, d: torch.arange(n + 1) * d                 # 0 .. L, n+1 faces
+    face = lambda n, d: torch.arange(n + 2) * d                 # 0 .. L + d: a ghost at each end
     centre = lambda n, d: (torch.arange(n + 2) - 0.5) * d       # ghosts at both ends
     nodes = {'u': (face(flow.nx, dx), centre(flow.ny, dy), flow.z_c),
              'v': (centre(flow.nx, dx), face(flow.ny, dy), flow.z_c),

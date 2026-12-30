@@ -19,6 +19,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel.turbstats import TurbulenceStats
 from torchannel.utils import compute_bulk_velocity, compute_u_tau, generate_grid
 
@@ -40,7 +46,7 @@ def test_bulk_velocity_matches_across_precision():
     total_volume = nx * dx * ny * dy * 1.0
 
     torch.manual_seed(0)
-    u64 = torch.rand(nx + 1, ny + 2, nz + 2) + 1.0
+    u64 = _fx(torch.rand(nx + 1, ny + 2, nz + 2)) + 1.0
 
     b64 = float(compute_bulk_velocity(u64, cell_vol, total_volume))
     b32 = float(compute_bulk_velocity(u64.to(torch.float32), cell_vol, total_volume))
@@ -57,7 +63,7 @@ def test_bulk_velocity_float64_path_is_untouched():
     total_volume = nx * dx * ny * dy * 1.0
 
     torch.manual_seed(1)
-    u = torch.rand(nx + 1, ny + 2, nz + 2)
+    u = _fx(torch.rand(nx + 1, ny + 2, nz + 2))
     expected = torch.sum(u[1:nx + 1, 1:ny + 1, 1:nz + 1] * cell_vol) / total_volume
     got = compute_bulk_velocity(u, cell_vol, total_volume)
     assert torch.equal(got, expected), "float64 bulk velocity is no longer bit-identical"
@@ -76,7 +82,7 @@ def test_bulk_velocity_does_not_promote_the_field():
     dz_f = dz_f.cuda()
     dx = dy = 0.05
     cell_vol = (dx * dy * dz_f.view(1, 1, -1)).expand(nx, ny, nz)
-    u32 = torch.rand(nx + 1, ny + 2, nz + 2, device="cuda", dtype=torch.float32)
+    u32 = _fx(torch.rand(nx + 1, ny + 2, nz + 2, device="cuda", dtype=torch.float32))
 
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
@@ -136,8 +142,8 @@ def test_statistics_accumulators_are_always_float64(field_dtype):
         assert getattr(st, name).dtype == torch.float64, f"{name} is not float64"
 
     torch.manual_seed(3)
-    u = torch.rand(nx + 1, ny + 2, nz + 2, dtype=field_dtype)
-    v = torch.rand(nx + 2, ny + 1, nz + 2, dtype=field_dtype)
+    u = _fx(torch.rand(nx + 1, ny + 2, nz + 2, dtype=field_dtype))
+    v = _fy(torch.rand(nx + 2, ny + 1, nz + 2, dtype=field_dtype))
     w = torch.rand(nx + 2, ny + 2, nz + 1, dtype=field_dtype)
     st.accumulate_statistics(u, v, w, 0.06)
 
@@ -154,8 +160,8 @@ def test_statistics_agree_between_precisions():
     z_f, z_c, dz_f, dz_c = generate_grid(1.6, nz, 1.0, stretching_type="bottom")
 
     torch.manual_seed(4)
-    u = torch.rand(nx + 1, ny + 2, nz + 2) + 1.0
-    v = torch.rand(nx + 2, ny + 1, nz + 2) * 0.1
+    u = _fx(torch.rand(nx + 1, ny + 2, nz + 2)) + 1.0
+    v = _fy(torch.rand(nx + 2, ny + 1, nz + 2)) * 0.1
     w = torch.rand(nx + 2, ny + 2, nz + 1) * 0.1
 
     out = {}
@@ -181,8 +187,8 @@ def _closed_channel_spectra(dtype, device):
                          0.1, 0.1, 1e-3, Re_tau_target=180.0, device=device,
                          top_wall_bc_type="dirichlet")
     g = torch.Generator().manual_seed(5)
-    u = torch.rand(nx + 1, ny + 2, nz + 2, generator=g, dtype=torch.float64) + 1.0
-    v = torch.rand(nx + 2, ny + 1, nz + 2, generator=g, dtype=torch.float64) * 0.1
+    u = _fx(torch.rand(nx + 1, ny + 2, nz + 2, generator=g, dtype=torch.float64)) + 1.0
+    v = _fy(torch.rand(nx + 2, ny + 1, nz + 2, generator=g, dtype=torch.float64)) * 0.1
     w = torch.rand(nx + 2, ny + 2, nz + 1, generator=g, dtype=torch.float64) * 0.1
     st.accumulate_statistics(*(f.to(device=device, dtype=dtype) for f in (u, v, w)), 0.06)
     return {k: getattr(st, k).cpu().numpy() for k in

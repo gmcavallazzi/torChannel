@@ -77,8 +77,9 @@ def apply_bc_all(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, top_wall_bc_
         top_wall_bc_type: 'dirichlet' (no-slip) or 'neumann' (free-slip)
     """
     # U-velocity boundary conditions
-    # Periodic BC in x (u is staggered in x, shape nx+1)
-    u[0, :, :] = u[-1, :, :]
+    # Periodic BC in x (u is staggered in x: faces 1..nx, ghosts 0 and nx+1)
+    u[0, :, :] = u[-2, :, :]
+    u[-1, :, :] = u[1, :, :]
     # Periodic BC in y (u is NOT staggered in y)
     u[:, 0, :] = u[:, -2, :]
     u[:, -1, :] = u[:, 1, :]
@@ -93,8 +94,9 @@ def apply_bc_all(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, top_wall_bc_
     # Periodic BC in x (v is NOT staggered in x)
     v[0, :, :] = v[-2, :, :]
     v[-1, :, :] = v[1, :, :]
-    # Periodic BC in y (v is staggered in y, shape ny+1)
-    v[:, 0, :] = v[:, -1, :]
+    # Periodic BC in y (v is staggered in y: faces 1..ny, ghosts 0 and ny+1)
+    v[:, 0, :] = v[:, -2, :]
+    v[:, -1, :] = v[:, 1, :]
     # BC in z: bottom wall always Dirichlet, top wall depends on type
     v[:, :, 0] = -v[:, :, 1]  # Bottom: Dirichlet (no-slip, v=0)
     if top_wall_bc_type == 'neumann':

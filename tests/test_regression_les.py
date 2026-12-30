@@ -16,6 +16,7 @@ torch.set_default_dtype(torch.float64)
 from torchannel.les import MODELS, SubgridModel, velocity_gradient
 from torchannel.operators import diffusion_u, diffusion_v, diffusion_w
 from torchannel.solver import ChannelFlow, apply_bc_all
+from torchannel.utils import with_far_ghosts
 from torchannel.utils import compute_divergence, generate_grid
 
 NX, NY, NZ, LX, LY, LZ = 16, 12, 20, 4.0, 2.0, 1.0
@@ -30,6 +31,7 @@ def _random_fields(top="neumann", seed=3):
     torch.manual_seed(seed)
     u = torch.randn(NX + 1, NY + 2, NZ + 2)
     v = torch.randn(NX + 2, NY + 1, NZ + 2)
+    u, v = with_far_ghosts(u, v)                 # drawn in the old shapes: the same numbers
     w = torch.randn(NX + 2, NY + 2, NZ + 1)
     apply_bc_all(u, v, w, top)
     return u, v, w

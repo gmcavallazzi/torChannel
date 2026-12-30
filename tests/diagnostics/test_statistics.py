@@ -104,7 +104,7 @@ def compute_statistics_from_snapshot(field_file, config_file, output_file, overr
 
     # Infer grid dimensions from field shapes
     # u: (nx+1, ny+2, nz+2), v: (nx+2, ny+1, nz+2), w: (nx+2, ny+2, nz+1)
-    nx = u.shape[0] - 1
+    nx = u.shape[0] - 2            # the loader returns u with ghosts at 0 and nx+1
     ny = u.shape[1] - 2
     nz = w.shape[2] - 1
 

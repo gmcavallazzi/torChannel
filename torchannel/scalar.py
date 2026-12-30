@@ -276,11 +276,12 @@ class Scalar:
             return a if nut is None else a + (0.5 * self._isct) * (nut[lo] + nut[hi])
 
         # advective minus diffusive flux at every face of the interior cells
-        cx, cy, cz = self._face_values(u[:, J, K], v[I, :, K], w[I, J, :])
+        ux, vy = u[0:nx + 1, J, K], v[I, 0:ny + 1, K]         # the faces 0..n of each cell row
+        cx, cy, cz = self._face_values(ux, vy, w[I, J, :])
         lo, hi = (slice(None, -1), J, K), (slice(1, None), J, K)
-        fx = cx * u[:, J, K] - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
+        fx = cx * ux - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
         lo, hi = (I, slice(None, -1), K), (I, slice(1, None), K)
-        fy = cy * v[I, :, K] - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
+        fy = cy * vy - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
         lo, hi = (I, J, slice(None, -1)), (I, J, slice(1, None))
         fz = cz * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
