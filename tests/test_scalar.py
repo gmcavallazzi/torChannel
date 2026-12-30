@@ -185,6 +185,64 @@ def test_internal_wave_has_the_right_period(tmp_path):
     assert period == pytest.approx(2 * math.pi * math.sqrt(5) / 2, rel=0.02)
 
 
+# ---- obstacles
+
+CUBE = {'enabled': True, 'type': 'boxes', 'boxes': [[0.25, 0.75, 0.25, 0.75, 0.0, 0.5]]}
+
+
+def _city(folder, **scalar):
+    """One cube on the floor of a unit box with a free-slip lid."""
+    return _config(folder, grid={'nx': 16, 'ny': 16, 'nz': 16},
+                   domain={'Lx': 1.0, 'Ly': 1.0, 'Lz': 1.0, 'stretching_type': 'uniform'},
+                   flow={'Re': 100.0, 'U_bulk': 0.5}, initialization={'type': 'parabolic'},
+                   boundary_conditions={'top_wall': {'type': 'neumann'}},
+                   time={'dt': 2e-3}, obstacles=CUBE, scalar=scalar)
+
+
+def test_obstacles_keep_the_scalar_out_and_conserve_it(tmp_path):
+    flow = ChannelFlow(_city(tmp_path))
+    s, solid = flow.scalar, flow.obstacles.solid
+    torch.manual_seed(1)
+    s.c[1:-1, 1:-1, 1:-1] = torch.rand(16, 16, 16).masked_fill(solid, 0.0)
+    s.apply_bc()
+    before = s.total()
+    for _ in range(30):
+        flow.step_imex(2e-3)
+    inner = s.c[1:-1, 1:-1, 1:-1]
+    assert float(inner[solid].abs().max()) == 0.0
+    assert s.total() == pytest.approx(before, rel=1e-13)
+    assert float(inner[~solid].std()) < 0.28                # and it did mix (0.289 at the start)
+
+
+def test_a_uniform_scalar_around_obstacles_moves_only_by_the_leak(tmp_path):
+    """The velocity left on solid nodes by the projection is the only thing that can
+    change a constant: the fluxes through solid faces are cut, not that velocity."""
+    flow = ChannelFlow(_city(tmp_path, initial=1.0))
+    for _ in range(30):
+        flow.step_imex(2e-3)
+    fluid = ~flow.obstacles.solid
+    assert (flow.scalar.c[1:-1, 1:-1, 1:-1][fluid] - 1.0).abs().max() < 1e-3
+
+
+def test_stratification_around_an_obstacle_comes_to_rest(tmp_path):
+    """With a building the first projection, from p = 0, cannot balance c(z) on the
+    fluid nodes alone and leaves a kick of 5e-4; the accumulated pressure then takes
+    it over. No diffusion: an insulating roof in a conducting stratified fluid drives
+    a real flow, which is not what is tested here."""
+    flow = ChannelFlow(_city(tmp_path, buoyancy=1.0, reference=0.5, Sc=1e12,
+                             bottom={'type': 'dirichlet', 'value': 0.0},
+                             top={'type': 'dirichlet', 'value': 1.0}))
+    flow.U_bulk = 0.0
+    for f in (flow.u, flow.v, flow.w):
+        f.zero_()
+    fluid = ~flow.obstacles.solid
+    flow.scalar.c[1:-1, 1:-1, 1:-1] = flow.z_c[1:-1].view(1, 1, -1) * fluid
+    flow.scalar.apply_bc()
+    for _ in range(100):
+        flow.step_imex(2e-3)
+    assert max(float(f.abs().max()) for f in (flow.u, flow.v, flow.w)) < 5e-6
+
+
 @pytest.mark.parametrize('sections', [
     {'time': {'scheme': 'RK3'}},
     {'les': {'enabled': True, 'model': 'wale'}},

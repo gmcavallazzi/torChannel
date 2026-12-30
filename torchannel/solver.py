@@ -386,7 +386,7 @@ class ChannelFlow:
         if on['canopy']:
             self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
         if config.get('scalar', {}).get('enabled', False):
-            self._build_scalar(config['scalar'], [k for k, v in on.items() if v])
+            self._build_scalar(config['scalar'], [k for k in ('les', 'canopy') if on[k]])
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -399,13 +399,15 @@ class ChannelFlow:
             self.delta = self.Lz / 2.0
 
     def _build_scalar(self, cfg, others):
-        """The passive scalar: so far the plain channel with AB2 only."""
+        """The scalar: so far with AB2 only, with or without obstacles."""
         if others or self.time_scheme != 'AB2':
             raise ValueError("scalar needs time.scheme: AB2 and cannot yet be combined with "
-                             "obstacles, les or canopy")
+                             "les or canopy")
         from torchannel.scalar import Scalar
+        solid = None if self.obstacles is None else self.obstacles.solid
         self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy,
-                             self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype)
+                             self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
+                             solid=solid)
         limit = self.scalar.diffusive_dt()
         print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, explicit diffusion, dt <= {limit:.3e}"
               + (f", buoyancy {self.scalar.buoyancy:g}" if self.scalar.force_w is not None else ""),
@@ -1044,8 +1046,11 @@ class ChannelFlow:
         """The AB2 step with obstacles. Their masked Crank-Nicolson solve takes the
         explicit half at level n itself (lap_n), so the explicit update goes into u."""
         self.apply_bc_uvw()
+        if self.scalar is not None:
+            self.scalar.step(self.u, self.v, self.w, dt)    # with u^n, before it is advanced
         lap_n = self.obstacles.explicit_diffusion(self.u, self.v, self.w)
         self._advance_explicit(dt)
+        self._add_buoyancy(self.w)
         if self.incremental_pressure:
             self._subtract_gradient(self.p, dt_t)
         f_lag = self._apply_lagged_force(dt)

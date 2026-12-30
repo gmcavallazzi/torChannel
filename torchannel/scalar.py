@@ -19,7 +19,11 @@ w nodes as the mean of the two cells, the same mean that the advective flux
 carries: a profile c(z) is then balanced by the pressure exactly and leaves a
 fluid at rest at rest.
 
-So far: plain channel and AB2 only (no obstacles, canopy or LES yet).
+With obstacles nothing crosses a face of a solid cell: the fluxes there are cut,
+which is a zero-gradient condition on every building surface, and the scalar
+stays zero inside the solids.
+
+So far: AB2 only, with or without obstacles (no canopy or LES yet).
 
 Config::
 
@@ -39,7 +43,8 @@ import torch
 
 class Scalar:
 
-    def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu, device, dtype=torch.float64):
+    def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu, device, dtype=torch.float64,
+                 solid=None):
         self.nx, self.ny, self.nz = nx, ny, nz
         self.dx, self.dy = dx, dy
         self.alpha = nu / float(cfg.get('Sc', 1.0))
@@ -63,6 +68,10 @@ class Scalar:
         self.c = torch.full((nx + 2, ny + 2, nz + 2), float(cfg.get('initial', 0.0)),
                             device=device, dtype=dtype)
         self._rhs_prev = None       # AB2 history
+        self._open = None           # per direction: 1 on the faces between two fluid cells
+        if solid is not None:
+            self._open = tuple(m.to(dtype) for m in self._open_faces(~solid))
+            self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
         self.apply_bc()
 
         # dt * buoyancy * (c - reference) at the interior w nodes, mid-step; None if passive
@@ -71,6 +80,16 @@ class Scalar:
         self.force_w = None
         if self.buoyancy != 0.0:
             self.force_w = torch.zeros(nx, ny, nz - 1, device=device, dtype=dtype)
+
+    @staticmethod
+    def _open_faces(fluid):
+        """Faces a flux may cross, shaped like the fluxes of `rhs`: both cells fluid
+        (cyclic in x and y), and at the two walls the cell next to the wall."""
+        ox = torch.cat([fluid[-1:] & fluid[:1], fluid[:-1] & fluid[1:], fluid[-1:] & fluid[:1]], dim=0)
+        side = fluid[:, -1:] & fluid[:, :1]
+        oy = torch.cat([side, fluid[:, :-1] & fluid[:, 1:], side], dim=1)
+        oz = torch.cat([fluid[:, :, :1], fluid[:, :, :-1] & fluid[:, :, 1:], fluid[:, :, -1:]], dim=2)
+        return ox, oy, oz
 
     def apply_bc(self):
         """Ghost cells: periodic in x and y, value or gradient at the two walls."""
@@ -99,6 +118,8 @@ class Scalar:
         fy = 0.5 * (lo + hi) * v[I, :, K] - (a * self._idy) * (hi - lo)
         lo, hi = c[I, J, :-1], c[I, J, 1:]
         fz = 0.5 * (lo + hi) * w[I, J, :] - a * self._idz_c * (hi - lo)
+        if self._open is not None:
+            fx, fy, fz = (f * m for f, m in zip((fx, fy, fz), self._open))
         return ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
                 + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
 

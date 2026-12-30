@@ -421,8 +421,9 @@ scalar:
   reference: 0.0                            # the c that feels no buoyancy
 ```
 
-So far it runs in the plain channel with `time.scheme: AB2`, not with obstacles, LES or the
-canopy. Advection is central and all the diffusion is explicit, so the scalar adds a limit
+So far it runs with `time.scheme: AB2`, in the plain channel or with obstacles, not with LES
+or the canopy. Nothing crosses the surface of an obstacle (zero gradient there) and the
+scalar is zero inside. Advection is central and all the diffusion is explicit, so the scalar adds a limit
 to the time step (printed at start-up; an adaptive time step respects it). With buoyancy,
 keep the time step well below the period of the internal waves, `2 pi / sqrt(buoyancy dc/dz)`:
 nothing checks it. The field is
