@@ -10,6 +10,12 @@ import yaml
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel import tridiag
 from torchannel.scalar import Scalar
 from torchannel.solver import ChannelFlow, apply_bc_all
@@ -25,8 +31,8 @@ def _scalar(nx=NX, nz=NZ, stretching="bottom", nu=1e-2, **cfg):
 
 def _velocity(nx=NX, nz=NZ, seed=3):
     torch.manual_seed(seed)
-    u = torch.randn(nx + 1, NY + 2, nz + 2)
-    v = torch.randn(nx + 2, NY + 1, nz + 2)
+    u = _fx(torch.randn(nx + 1, NY + 2, nz + 2))
+    v = _fy(torch.randn(nx + 2, NY + 1, nz + 2))
     w = torch.randn(nx + 2, NY + 2, nz + 1)
     apply_bc_all(u, v, w, "dirichlet")
     return u, v, w
@@ -170,7 +176,7 @@ def test_fused_rhs_matches_the_operators(dtype, tol, n, scheme, les, solids):
                nx, ny, nz, 0.3, 0.2, z_c, dz_c, dz_f, 0.01, "cuda", dtype=dtype, solid=solid)
     s.c[1:-1, 1:-1, 1:-1] = r(nx, ny, nz) * (1.0 if solid is None else (~solid).to(dtype))
     s.apply_bc()
-    u, v, w = r(nx + 1, ny + 2, nz + 2) - 0.5, r(nx + 2, ny + 1, nz + 2) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
+    u, v, w = _fx(r(nx + 1, ny + 2, nz + 2)) - 0.5, _fy(r(nx + 2, ny + 1, nz + 2)) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
     nut = 0.05 * r(nx + 2, ny + 2, nz + 2).float() if les else None      # float32, as the model's
     ref = s._rhs_eager(u, v, w, nut)
     out = s._rhs_fused(u, v, w, nut)

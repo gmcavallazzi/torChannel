@@ -10,6 +10,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel import tridiag
 from torchannel.obstacles import Obstacles, masked_implicit_solve
 from torchannel.utils import generate_grid
@@ -120,8 +126,8 @@ def test_obstacle_implicit_diffusion_thomas_matches_pcr(top, dtype, tol, n):
                    *n, 4.0, 4.0, 4.0, z_f, z_c, dz_c, dz_f, top, dtype=dtype)
     torch.manual_seed(1)
     nx, ny, nz = n
-    u, v, w = (torch.randn(nx + 1, ny + 2, nz + 2, device="cuda", dtype=dtype),
-               torch.randn(nx + 2, ny + 1, nz + 2, device="cuda", dtype=dtype),
+    u, v, w = (_fx(torch.randn(nx + 1, ny + 2, nz + 2, device="cuda", dtype=dtype)),
+               _fy(torch.randn(nx + 2, ny + 1, nz + 2, device="cuda", dtype=dtype)),
                torch.randn(nx + 2, ny + 2, nz + 1, device="cuda", dtype=dtype))
     for dt in (0.02, 0.02, 0.05):                       # reuse, then refactor
         lap = ob.explicit_diffusion(u, v, w)

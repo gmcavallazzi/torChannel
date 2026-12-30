@@ -224,7 +224,7 @@ def main():
     Ly = fields['Ly']
 
     # Grid dimensions
-    nx = u.shape[0] - 1
+    nx = u.shape[0] - 2            # the loader returns u with ghosts at 0 and nx+1
     ny = u.shape[1] - 2
     nz = w.shape[2] - 1
     Lz = z_c[-1].item()

@@ -26,7 +26,9 @@ from torchannel.operators import (
     diffuse_z_,
 )
 from torchannel.projection import build_poisson_matrix, project_velocity, solve_poisson
-from torchannel.projection_fft import initialize_fft_solver, solve_poisson_fft
+from torchannel.parallel import Slabs, fill_periodic, from_environment
+from torchannel.projection_fft import (
+    initialize_fft_solver, initialize_slab_solver, solve_poisson_fft, solve_poisson_slabs)
 from torchannel.timeseries import TimeSeries
 from torchannel.turbstats import TurbulenceStats
 from torchannel.utils import (
@@ -57,62 +59,29 @@ if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
 
 
 @_jit.script
-def apply_bc_all(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, top_wall_bc_type: str = 'dirichlet') -> None:
+def apply_bc_all(u: torch.Tensor, v: torch.Tensor, w: torch.Tensor, top_wall_bc_type: str = 'dirichlet',
+                 slabs=None) -> None:
     """
-    Apply boundary conditions to all velocity components in a single fused kernel.
-    This reduces 3 separate kernel launches to 1, improving GPU performance.
+    Boundary conditions on the three velocity components, into their ghost layers.
 
-    Boundary conditions:
-    - Periodic in x and y (with staggered grid adjustments)
-    - Bottom wall (z=0): Always no-slip (Dirichlet)
-      * u = v = w = 0
-    - Top wall (z=Lz): Depends on top_wall_bc_type
-      * 'dirichlet' (no-slip): u = v = w = 0
-      * 'neumann' (free-slip): ∂u/∂z = ∂v/∂z = 0, w = 0
-
-    Args:
-        u: Streamwise velocity (staggered in x)
-        v: Spanwise velocity (staggered in y)
-        w: Wall-normal velocity (staggered in z)
-        top_wall_bc_type: 'dirichlet' (no-slip) or 'neumann' (free-slip)
+    - Periodic in x and y: every field has a ghost plane at both ends (u at 0 and
+      nx+1, v at 0 and ny+1 too). With `slabs` on several processes the planes of the
+      cut axis come from the neighbours instead, in one message per side.
+    - Bottom wall (z=0): always no-slip, u = v = w = 0
+    - Top wall (z=Lz): 'dirichlet' (no-slip) u = v = w = 0, or 'neumann' (free-slip)
+      du/dz = dv/dz = 0, w = 0
     """
-    # U-velocity boundary conditions
-    # Periodic BC in x (u is staggered in x, shape nx+1)
-    u[0, :, :] = u[-1, :, :]
-    # Periodic BC in y (u is NOT staggered in y)
-    u[:, 0, :] = u[:, -2, :]
-    u[:, -1, :] = u[:, 1, :]
-    # BC in z: bottom wall always Dirichlet, top wall depends on type
-    u[:, :, 0] = -u[:, :, 1]  # Bottom: Dirichlet (no-slip, u=0)
-    if top_wall_bc_type == 'neumann':
-        u[:, :, -1] = u[:, :, -2]  # Top: Neumann (free-slip, ∂u/∂z=0)
-    else:
-        u[:, :, -1] = -u[:, :, -2]  # Top: Dirichlet (no-slip, u=0)
-
-    # V-velocity boundary conditions
-    # Periodic BC in x (v is NOT staggered in x)
-    v[0, :, :] = v[-2, :, :]
-    v[-1, :, :] = v[1, :, :]
-    # Periodic BC in y (v is staggered in y, shape ny+1)
-    v[:, 0, :] = v[:, -1, :]
-    # BC in z: bottom wall always Dirichlet, top wall depends on type
-    v[:, :, 0] = -v[:, :, 1]  # Bottom: Dirichlet (no-slip, v=0)
-    if top_wall_bc_type == 'neumann':
-        v[:, :, -1] = v[:, :, -2]  # Top: Neumann (free-slip, ∂v/∂z=0)
-    else:
-        v[:, :, -1] = -v[:, :, -2]  # Top: Dirichlet (no-slip, v=0)
-
-    # W-velocity boundary conditions
-    # Periodic BC in x (w is NOT staggered in x)
-    w[0, :, :] = w[-2, :, :]
-    w[-1, :, :] = w[1, :, :]
-    # Periodic BC in y (w is NOT staggered in y)
-    w[:, 0, :] = w[:, -2, :]
-    w[:, -1, :] = w[:, 1, :]
-    # BC in z: w=0 at both walls (no penetration, always Dirichlet)
-    # This is true for BOTH 'dirichlet' and 'neumann' top_wall_bc_type
-    w[:, :, 0] = 0.0   # Bottom wall: w = 0
-    w[:, :, -1] = 0.0  # Top wall: w = 0 (even for 'neumann' type)
+    fill_periodic(slabs, u, v, w)
+    # z: the bottom wall is always Dirichlet, the top one depends on the type
+    for f in (u, v):
+        f[:, :, 0] = -f[:, :, 1]                  # no-slip
+        if top_wall_bc_type == 'neumann':
+            f[:, :, -1] = f[:, :, -2]             # free-slip
+        else:
+            f[:, :, -1] = -f[:, :, -2]
+    # w = 0 at both walls, also with a free-slip top
+    w[:, :, 0] = 0.0
+    w[:, :, -1] = 0.0
 
 
 class ChannelFlow:
@@ -124,7 +93,7 @@ class ChannelFlow:
 
     # ------------------------------------------------------------------ setup
 
-    def __init__(self, config_file='config.yaml'):
+    def __init__(self, config_file='config.yaml', transport=None):
         with open(config_file, 'r') as f:
             config = yaml.safe_load(f)
         torch.set_default_dtype(torch.float64)
@@ -132,6 +101,8 @@ class ChannelFlow:
         self._setup_device(config)
         self._setup_precision(config)
         self._read_flow(config)
+        self._setup_slabs(config, transport)
+        self._wall_velocity = None  # blowing/suction, see set_wall_velocity()
         self._read_time(config)
         restart = self._setup_output(config)
         self._build_grid(config)
@@ -143,7 +114,6 @@ class ChannelFlow:
 
         self.rhs_prev = None        # explicit right-hand sides of the last step, for AB2
         self._rhs_buffers = None    # the two alternating sets for stencils.momentum_rhs_imex_
-        self._wall_velocity = None  # blowing/suction, see set_wall_velocity()
         # Hold the body force fixed. Not a config option: the temporal-order test
         # uses it to take the flow-rate constraint out of the scheme.
         self.freeze_forcing = False
@@ -247,6 +217,32 @@ class ChannelFlow:
             raise ValueError(f"Invalid top wall BC type: {self.top_wall_bc_type}. Must be 'dirichlet' or 'neumann'")
         print(f"Top wall BC type: {self.top_wall_bc_type}", flush=True)
 
+    def _setup_slabs(self, config, transport):
+        """The slab of this process. One process holds the whole domain; a launcher
+        that starts several (torchannel.parallel.from_environment) gives each a slab
+        of z-pencils on its own GPU, cut along `compute.slabs`: x, y, or by default
+        the horizontal axis with more points. From here on nx, ny are those of the
+        slab and nx_all, ny_all those of the domain; dx, dy, Lx, Ly are the domain's."""
+        transport = from_environment() if transport is None else transport
+        cut = str(config.get('compute', {}).get('slabs', 'auto')).lower()
+        if cut not in ('auto', 'x', 'y'):
+            raise ValueError(f"compute.slabs: {cut!r} is not 'x', 'y' or 'auto'")
+        axis = {'x': 0, 'y': 1}.get(cut, 0 if self.nx >= self.ny else 1)
+        self.slabs = Slabs(transport, axis)
+        self.nx_all, self.ny_all = self.nx, self.ny
+        if self.slabs.size == 1:
+            return
+        mine = self.slabs.part((self.nx, self.ny)[axis])
+        if mine.stop - mine.start < 2:
+            raise ValueError(f"{self.slabs.size} processes are too many for {(self.nx, self.ny)[axis]} "
+                             f"points along {'xy'[axis]}")
+        if axis == 0:
+            self.nx = mine.stop - mine.start
+        else:
+            self.ny = mine.stop - mine.start
+        print(f"Process {self.slabs.rank} of {self.slabs.size}: {'xy'[axis]} from {mine.start} to "
+              f"{mine.stop} of the {self.nx_all} x {self.ny_all} x nz domain", flush=True)
+
     def _read_time(self, config):
         """Time stepping."""
         time_cfg = config['time']
@@ -283,6 +279,9 @@ class ChannelFlow:
         """Output intervals and results folder. Returns True if this is a restart."""
         out = config.get('output', {})
         self.results_folder = out.get('results_folder', 'results')
+        if self.slabs.size > 1:     # one folder per slab; torchannel.merge puts them together
+            self.results_folder = os.path.join(
+                self.results_folder, f'slab{self.slabs.rank}of{self.slabs.size}')
         # print_interval and slice_interval are the old names
         self.n_out = out.get('n_out', out.get('print_interval', 10))
         self.n_save = out.get('n_save', out.get('slice_interval', 100))
@@ -290,6 +289,10 @@ class ChannelFlow:
         # fields.npz checkpoint; 0 = never
         self.n_snapshot = out.get('n_snapshot', 0)
         os.makedirs(self.results_folder, exist_ok=True)
+        if self.slabs.size > 1:     # what torchannel.merge needs to know
+            mine = self.slabs.part((self.nx_all, self.ny_all)[self.slabs.axis])
+            np.savez(os.path.join(self.results_folder, 'slab.npz'), axis=self.slabs.axis,
+                     start=mine.start, stop=mine.stop, rank=self.slabs.rank, size=self.slabs.size)
 
         # 'interpolate' reads a field from ANOTHER grid: a fresh start, not a restart.
         init = config['initialization']
@@ -371,19 +374,22 @@ class ChannelFlow:
         on = {k: config.get(k, {}).get('enabled', False) for k in ('obstacles', 'les', 'canopy')}
         if on['obstacles'] and on['canopy']:
             raise ValueError("obstacles and canopy cannot both be enabled")
+        if self.slabs.size > 1:
+            if on['canopy'] or self.time_scheme == 'FE':
+                raise NotImplementedError("several processes cannot run the canopy or time.scheme: FE")
 
         if on['obstacles']:
             from torchannel.obstacles import Obstacles
-            self.obstacles = Obstacles(config['obstacles'], self.nx, self.ny, self.nz,
+            self.obstacles = Obstacles(config['obstacles'], self.nx_all, self.ny_all, self.nz,
                                        self.Lx, self.Ly, self.Lz, self.z_f, self.z_c,
                                        self.dz_c, self.dz_f, self.top_wall_bc_type,
-                                       dtype=self.dtype)
+                                       dtype=self.dtype, slabs=self.slabs)
             self.obstacles.save_geometry(self.results_folder)
         if on['les']:                               # needs to know about the obstacles
             from torchannel.les import SubgridModel
             self.sgs = SubgridModel(config['les'], self.nx, self.ny, self.nz,
                                     self.dx, self.dy, self.dz_c_c, self.dz_f_c, self.nu,
-                                    self.top_wall_bc_type, self.obstacles)
+                                    self.top_wall_bc_type, self.obstacles, slabs=self.slabs)
         if on['canopy']:
             self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
         if config.get('scalar', {}).get('enabled', False):
@@ -405,10 +411,12 @@ class ChannelFlow:
             raise ValueError("scalar needs time.scheme: AB2 and cannot yet be combined with "
                              "the canopy")
         from torchannel.scalar import Scalar
-        solid = None if self.obstacles is None else self.obstacles.solid
+        solid, ghosted = (None, None) if self.obstacles is None else (
+            self.obstacles.solid, self.obstacles.solid_ghosted)
         self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy, self.z_c,
                              self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
-                             solid=solid)
+                             solid=solid, solid_ghosted=ghosted, slabs=self.slabs,
+                             whole=(self.nx_all, self.ny_all))
         limit = self.scalar.diffusive_dt()
         print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, {self.scalar.scheme} advection, "
               f"explicit diffusion, dt <= {limit:.3e}"
@@ -447,34 +455,42 @@ class ChannelFlow:
         init = config['initialization']
         field_file = init.get('field_file', None)
         self.initial_step, self.time = 0, 0.0
+        # Several processes: each builds the field of the whole domain in host memory
+        # and keeps its slab, so that the start does not depend on their number.
+        device = self.device if self.slabs.size == 1 else torch.device('cpu')
+        nx, ny, z_c, z_f = self.nx_all, self.ny_all, self.z_c.to(device), self.z_f.to(device)
         if restart:
             self.u, self.v, self.w, self.p, self.initial_step, self.time = initialize_flow_from_file(
-                field_file, device=self.device, reset_time=init.get('reset_time', False))
+                field_file, device=device, reset_time=init.get('reset_time', False))
             if self.scalar is not None and not self.scalar.load(field_file):
                 print("  no scalar in the field file: starting it from scalar.initial", flush=True)
         elif init['type'] == 'interpolate':
             if field_file is None:
                 raise ValueError("initialization.type 'interpolate' requires initialization.field_file")
             self.u, self.v, self.w, self.p = initialize_flow_interpolated(
-                field_file, self.nx, self.ny, self.nz, self.Lx, self.Ly, self.Lz,
-                self.z_c, self.z_f, device=self.device,
+                field_file, nx, ny, self.nz, self.Lx, self.Ly, self.Lz,
+                z_c, z_f, device=device,
                 source_half=init.get('source_half', 'lower'))
             # e.g. w = 0 at the new top, before the initial projection
             apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
         else:
             self.u, self.v, self.w, self.p = initialize_flow(
-                self.nx, self.ny, self.nz, self.z_c, self.Ly, self.Lz,
+                nx, ny, self.nz, z_c, self.Ly, self.Lz,
                 U_bulk=self.U_bulk, init_type=init['type'],
                 perturbation_intensity=init.get('perturbation_intensity', 0.0),
-                n_vortices=init.get('n_vortices', 4), device=self.device,
+                n_vortices=init.get('n_vortices', 4), device=device,
                 top_wall_bc_type=self.top_wall_bc_type, seed=init.get('seed', None))
+        if self.slabs.size > 1:
+            n = (nx, ny)[self.slabs.axis]
+            self.u, self.v, self.w, self.p = (self.slabs.of_field(f, n).to(self.device)
+                                              for f in (self.u, self.v, self.w, self.p))
         self.current_step = self.initial_step
         if not all(torch.isfinite(f).all() for f in (self.u, self.v, self.w)):
             raise ValueError("the initial velocity field contains NaN or Inf")
 
         if self.obstacles is not None:
             self.obstacles.enforce(self.u, self.v, self.w)
-            apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
+            self.apply_bc_uvw()
 
         # Put a fresh field exactly on the flow rate, or the first step would do it
         # with a large kick. Not a restart: that field is already consistent.
@@ -505,7 +521,14 @@ class ChannelFlow:
         # implicit-diffusion splitting, because L = D.G exactly. IMEX only.
         self.incremental_pressure = bool(cfg.get('incremental_pressure', True))
 
-        if self.solver_type == 'direct':
+        if self.slabs.size > 1:
+            if self.solver_type != 'fft':
+                raise NotImplementedError("several processes need solver.type: fft")
+            self.fft_data = initialize_slab_solver(
+                self.slabs, self.nx_all, self.ny_all, self.nz, self.dx, self.dy,
+                self.dz_c_c.to(torch.float64), self.dz_f_c.to(torch.float64),
+                method=self.poisson_method, dtype=self.dtype_poisson)
+        elif self.solver_type == 'direct':
             self.poisson_matrix = build_poisson_matrix(
                 self.nx, self.ny, self.nz, self.dx, self.dy, self.dz_c, self.dz_f,
                 top_wall_bc_type=self.top_wall_bc_type)
@@ -528,7 +551,8 @@ class ChannelFlow:
         self._pg_in = None          # the Poisson solve's input buffer (graph-static when graphed)
         self._pg_cudagraph = (os.environ.get("TORCHANNEL_POISSON_CUDAGRAPH", "0") == "1"
                               and self.device.type == 'cuda'
-                              and self.solver_type == 'fft')
+                              and self.solver_type == 'fft'
+                              and self.slabs.size == 1)     # a graph cannot hold the exchanges
 
     def _setup_statistics(self, config):
         """Statistics are on when statistics.n_stats > 0."""
@@ -539,6 +563,8 @@ class ChannelFlow:
         if self.n_stats <= 0:
             print("\nStatistics collection disabled (n_stats = 0)", flush=True)
             return
+        if self.slabs.size > 1:
+            raise NotImplementedError("statistics need one process for now: statistics.n_stats: 0")
 
         self.stats_output_path = os.path.join(
             self.results_folder, cfg.get('output_file', 'turbulence_stats.npz'))
@@ -584,7 +610,7 @@ class ChannelFlow:
 
         # u <- u - grad(phi) with lap(phi) = div(u): a projection with dt = 1
         self._subtract_gradient(self._solve_pressure(self._divergence()), 1.0)
-        apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
+        self.apply_bc_uvw()
 
         # phi is not a pressure, and it lives in the solver's workspace: neither kind
         # of start may keep it as self.p.
@@ -597,11 +623,11 @@ class ChannelFlow:
             # the two constraints until both roughly hold.
             for _ in range(10):
                 self.obstacles.enforce(self.u, self.v, self.w)
-                apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
+                self.apply_bc_uvw()
                 self._subtract_gradient(self._solve_pressure(self._divergence()), 1.0)
-                apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
+                self.apply_bc_uvw()
         print(f"Initial divergence after projection: max(|div|) = "
-              f"{self._divergence().abs().max():.6e}", flush=True)
+              f"{float(self.slabs.over_all(self._divergence().abs().max(), 'max')):.6e}", flush=True)
 
     # ---------------------------------------------- operators on the current field
 
@@ -620,10 +646,26 @@ class ChannelFlow:
             self.dx, self.dy, self.dz_c_c, self.dz_f_c, dt)
 
     def _bulk_velocity(self):
-        return compute_bulk_velocity(self.u, self.cell_vol, self.total_volume)
+        # the slab's share: cell_vol is the slab's, total_volume the domain's
+        return self.slabs.over_all(compute_bulk_velocity(self.u, self.cell_vol, self.total_volume))
 
     def _u_tau(self):
-        return compute_u_tau(self.u, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
+        if self.slabs.size == 1:
+            return compute_u_tau(self.u, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
+        # The plane means over all slabs, of the same points as compute_u_tau takes on
+        # one process: planes 0..nx of x and all of y, periodic images included.
+        s, u, kw = self.slabs, self.u, dict(dtype=torch.float64)
+        last, first = s.rank == s.size - 1, s.rank == 0
+        if s.axis == 0:
+            planes = u[1:-1].sum(dim=(0, 1), **kw) + (u[-2].sum(dim=0, **kw) if last else 0.0)
+        else:
+            planes = (u[:-1, 1:-1].sum(dim=(0, 1), **kw) + (u[:-1, -2].sum(dim=0, **kw) if last else 0.0)
+                      + (u[:-1, 1].sum(dim=0, **kw) if first else 0.0))
+        planes = planes / ((self.nx_all + 1) * (self.ny_all + 2))
+        planes = torch.stack([self.slabs.over_all(planes[k]) for k in (1, -2)])
+        mean = torch.zeros(2, 1, self.nz + 2, dtype=torch.float64, device=self.device)
+        mean[:, 0, 1], mean[:, 0, -2] = planes[0], planes[1]
+        return compute_u_tau(mean, self.z_c, self.nu, top_wall_bc_type=self.top_wall_bc_type)
 
     def _shift_u(self, du):
         """Add a uniform velocity to the interior of u."""
@@ -639,7 +681,9 @@ class ChannelFlow:
         precision: float64 every conversion here is a no-op and the tensors are
         returned unchanged.
         """
-        if self.solver_type == 'direct':
+        if self.slabs.size > 1:
+            p = solve_poisson_slabs(rhs.to(self.dtype_poisson), self.fft_data)
+        elif self.solver_type == 'direct':
             p = solve_poisson(self.poisson_matrix, rhs.to(self.dtype_poisson),
                               self.nx, self.ny, self.nz, self.top_wall_bc_type)
         elif self._pg_cudagraph:
@@ -676,7 +720,7 @@ class ChannelFlow:
 
     def apply_bc_uvw(self):
         """Boundary conditions on all velocity components (one fused kernel)."""
-        apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type)
+        apply_bc_all(self.u, self.v, self.w, self.top_wall_bc_type, self.slabs)
         if self._wall_velocity is not None:
             self._apply_wall_velocity()
 
@@ -701,6 +745,8 @@ class ChannelFlow:
         if w_wall is None:
             self._wall_velocity = None
             return
+        if self.slabs.size > 1:
+            raise NotImplementedError("a wall velocity needs one process for now")
         w_wall = torch.as_tensor(w_wall, dtype=self.dtype, device=self.device)
         if w_wall.shape != (self.nx, self.ny):
             raise ValueError(
@@ -733,13 +779,17 @@ class ChannelFlow:
         free-slip top.
         """
         u = self.u
-        tau_bot = float(self.nu * (u[1:self.nx + 1, 1:self.ny + 1, 1]
-                                   - u[1:self.nx + 1, 1:self.ny + 1, 0]).mean()
+        if self.slabs.size == 1:
+            mean = lambda f: f.mean()
+        else:                           # of the whole plane, from the slabs' sums
+            mean = lambda f: self.slabs.over_all(f.sum(dtype=torch.float64)) / (self.nx_all * self.ny_all)
+        tau_bot = float(self.nu * mean(u[1:self.nx + 1, 1:self.ny + 1, 1]
+                                       - u[1:self.nx + 1, 1:self.ny + 1, 0])
                         / self.dz_c[0])
         if self.top_wall_bc_type == 'neumann':
             return tau_bot, None
-        tau_top = float(self.nu * (u[1:self.nx + 1, 1:self.ny + 1, -2]
-                                   - u[1:self.nx + 1, 1:self.ny + 1, -1]).mean()
+        tau_top = float(self.nu * mean(u[1:self.nx + 1, 1:self.ny + 1, -2]
+                                       - u[1:self.nx + 1, 1:self.ny + 1, -1])
                         / self.dz_c[-1])
         return tau_bot, tau_top
 
@@ -810,6 +860,8 @@ class ChannelFlow:
             self.dz_f_c, self.dz_c_c
         )
 
+        dti = self.slabs.over_all(dti, 'max')
+
         # Avoid division by zero
         if dti < 1e-10:
             dti = 1.0
@@ -825,11 +877,12 @@ class ChannelFlow:
 
         # The SGS term is explicit, so it adds a viscous limit. Applied after the
         # clamp: dt_min is a preference, stability is not.
+        smallest = lambda dt: -self.slabs.over_all(-dt, 'max')     # over the processes
         if self.sgs is not None:
-            dt_new = min(dt_new, self.sgs.diffusive_dt())
+            dt_new = min(dt_new, smallest(self.sgs.diffusive_dt()))
         if self.scalar is not None:
-            dt_new = min(dt_new, self.scalar.diffusive_dt(
-                None if self.sgs is None else self.sgs.nu_t))
+            dt_new = min(dt_new, smallest(self.scalar.diffusive_dt(
+                None if self.sgs is None else self.sgs.nu_t)))
 
         return dt_new
 
@@ -1285,7 +1338,8 @@ class ChannelFlow:
 
     def _diagnose(self, u_bulk):
         """Scalars of the current step, for the printed row and timeseries.npz."""
-        diag = {'max_div': self._divergence().abs().max().item(), 'u_bulk': float(u_bulk),
+        diag = {'max_div': float(self.slabs.over_all(self._divergence().abs().max(), 'max')),
+                'u_bulk': float(u_bulk),
                 'u_tau': float(self._u_tau()), 'forcing': float(self.forcing)}
         if self.canopy is not None:
             # u_tau_tip: equilibrium estimate from the momentum balance above the
@@ -1294,9 +1348,10 @@ class ChannelFlow:
             diag['u_tau_tip'] = math.sqrt(max(diag['forcing'] * self.delta, 0.0))
         if self.obstacles is not None:              # per unit plan area, like u_tau^2
             ob, area = self.obstacles, self.Lx * self.Ly
-            diag['form_drag'] = ob.form_drag_profile(self.p).sum().item() / area
-            diag['fric_drag'] = ob.friction_drag_profile(self.u, self.nu).sum().item() / area
-            diag['leak'] = ob.leak(self.u, self.v, self.w).item()
+            every = self.slabs.over_all
+            diag['form_drag'] = float(every(ob.form_drag_profile(self.p).sum())) / area
+            diag['fric_drag'] = float(every(ob.friction_drag_profile(self.u, self.nu).sum())) / area
+            diag['leak'] = float(every(ob.leak(self.u, self.v, self.w), 'max'))
         balance = self.momentum_balance()
         if balance is not None:
             print(f"  momentum balance: f*delta/tau_wall = {balance:.6f}", flush=True)
@@ -1312,11 +1367,15 @@ class ChannelFlow:
             row += (f" {diag['form_drag']:10.6f} {diag['fric_drag']:10.6f} "
                     f"{self.obstacles.friction_velocity(diag['forcing']):10.6f} {diag['leak']:9.2e}")
         if self.sgs is not None:
-            row += f" {(self.sgs.nu_t[1:-1, 1:-1, 1:-1].mean() / self.nu).item():8.4f}"
+            nut = self.sgs.nu_t[1:-1, 1:-1, 1:-1]
+            mean = nut.mean() if self.slabs.size == 1 else (
+                self.slabs.over_all(nut.sum(dtype=torch.float64)) / (self.nx_all * self.ny_all * self.nz))
+            row += f" {(mean / self.nu).item():8.4f}"
         print(row, flush=True)
 
     def _is_finite(self):
-        return all(torch.isfinite(f).all() for f in (self.u, self.v, self.w, self.p))
+        here = all(torch.isfinite(f).all() for f in (self.u, self.v, self.w, self.p))
+        return self.slabs.over_all(0.0 if here else 1.0, 'max') == 0.0      # every slab
 
     def _sample_statistics(self):
         """Add the current field to the running sums. Everything stays on the device."""

@@ -10,6 +10,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel import stencils, tridiag
 from torchannel.operators import _momentum_rhs_imex
 from torchannel.projection import project_velocity
@@ -22,7 +28,7 @@ CUDA = pytest.mark.skipif(not (torch.cuda.is_available() and tridiag._HAVE_TRITO
 def _fields(nx, ny, nz, dtype):
     g = torch.Generator().manual_seed(7)
     r = lambda *s: torch.randn(*s, generator=g).to(dtype=dtype, device="cuda")
-    return 1 + r(nx + 1, ny + 2, nz + 2), r(nx + 2, ny + 1, nz + 2), r(nx + 2, ny + 2, nz + 1)
+    return 1 + _fx(r(nx + 1, ny + 2, nz + 2)), _fy(r(nx + 2, ny + 1, nz + 2)), r(nx + 2, ny + 2, nz + 1)
 
 
 @pytest.mark.gpu

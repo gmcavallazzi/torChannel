@@ -457,16 +457,20 @@ dudx[1:-1] = (u[2:] - u[:-2]) / (2*dx)
 ### Array Shapes
 
 Including ghost cells:
-- **u**: (nx+1, ny+2, nz+2) - staggered in x
-- **v**: (nx+2, ny+1, nz+2) - staggered in y
+- **u**: (nx+2, ny+2, nz+2) - staggered in x: faces 1..nx, ghosts at 0 and nx+1
+- **v**: (nx+2, ny+2, nz+2) - staggered in y: faces 1..ny, ghosts at 0 and ny+1
 - **w**: (nx+2, ny+2, nz+1) - staggered in z
 - **p**: (nx+2, ny+2, nz+2) - cell-centered
+
+Field files hold u without its plane nx+1 and v without its plane ny+1, as (nx+1, ny+2, nz+2)
+and (nx+2, ny+1, nz+2): `save_flow_fields` drops the two planes and `load_flow_fields` puts
+them back (`utils.with_far_ghosts`).
 
 ### Interior Points
 
 Excluding ghost cells:
-- **u interior**: `u[0:nx+1, 1:ny+1, 1:nz+1]`
-- **v interior**: `v[1:nx+1, 0:ny+1, 1:nz+1]`
+- **u interior**: `u[1:nx+1, 1:ny+1, 1:nz+1]` (`u[0]` is the periodic image of `u[nx]`)
+- **v interior**: `v[1:nx+1, 1:ny+1, 1:nz+1]`
 - **w interior**: `w[1:nx+1, 1:ny+1, 0:nz+1]`
 - **p interior**: `p[1:nx+1, 1:ny+1, 1:nz+1]`
 
@@ -799,7 +803,7 @@ def compute_u_tau(u: torch.Tensor, z_c: torch.Tensor, nu: float) -> float:
     Compute friction velocity from wall velocity gradient.
 
     Args:
-        u: Streamwise velocity field (nx+1, ny+2, nz+2)
+        u: Streamwise velocity field (nx+2, ny+2, nz+2)
         z_c: Cell center positions (nz+2)
         nu: Kinematic viscosity
 
@@ -861,7 +865,7 @@ Potential areas for development:
 1. **Higher-order methods**: 4th-order finite differences
 2. **Additional turbulence models**: LES capabilities
 3. **Spectral methods**: Chebyshev in z-direction
-4. **Multi-GPU**: Domain decomposition
+4. **Several GPUs**: statistics, the canopy and a wall velocity on slabs (see `parallel.py`); an MPI transport for clusters
 5. **Post-processing tools**: Vortex identification, structure detection
 6. **Boundary layers**: Additional geometries
 7. **Compressible flow**: Extension to compressible Navier-Stokes

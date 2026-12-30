@@ -1,6 +1,6 @@
 import torch
 
-from torchannel.utils import load_flow_fields
+from torchannel.utils import load_flow_fields, with_far_ghosts
 
 
 def _interp1d_weights(coords, nodes):
@@ -51,7 +51,7 @@ def initialize_flow_interpolated(field_file, nx, ny, nz, Lx, Ly, Lz, z_c, z_f,
     """
     print(f"Interpolating initial field from: {field_file}", flush=True)
     src = load_flow_fields(field_file, device=device)
-    u_s, v_s, w_s = src['u'], src['v'], src['w']
+    u_s, v_s, w_s = src['u'][:-1], src['v'][:, :-1], src['w']       # in the file layout
     z_c_s, z_f_s = src['z_c'], src['z_f']
     Lx_s, Ly_s = float(src['Lx']), float(src['Ly'])
     nxs, nys = u_s.shape[0] - 1, v_s.shape[1] - 1
@@ -107,6 +107,7 @@ def initialize_flow_interpolated(field_file, nx, ny, nz, Lx, Ly, Lz, z_c, z_f,
     p = torch.zeros(nx + 2, ny + 2, nz + 2, dtype=dt, device=dev)
 
     print(f"  interpolated: u in [{u.min().item():.4f}, {u.max().item():.4f}]", flush=True)
+    u, v = with_far_ghosts(u, v)
     return u.contiguous(), v.contiguous(), w.contiguous(), p
 
 
@@ -220,6 +221,7 @@ def initialize_flow(nx, ny, nz, z_c, Ly, Lz, U_bulk=1.0, init_type='parabolic', 
     w[:, :, 0] = 0.0
     w[:, :, -1] = 0.0
 
+    u, v = with_far_ghosts(u, v)
     return u, v, w, p
 
 def initialize_flow_from_file(field_file, device='cpu', reset_time=False):

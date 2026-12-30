@@ -373,7 +373,7 @@ def compute_u_tau(u, z_c, nu, top_wall_bc_type='dirichlet'):
     # float64 accumulator: the field may be float32 under compute.precision,
     # and u_tau feeds diagnostics and the statistics normalisation. On a float64
     # field this is the same computation, so float64 runs are unaffected.
-    u_mean_bot = torch.mean(u[:, :, 1], dtype=torch.float64)
+    u_mean_bot = torch.mean(u[:-1, :, 1], dtype=torch.float64)    # as ever: without the plane nx+1
     dist = z_c[1]
 
     # Wall shear stress: tau_wall = nu * du/dz at wall
@@ -392,7 +392,7 @@ def compute_u_tau(u, z_c, nu, top_wall_bc_type='dirichlet'):
         # (z_c[-1] - z_c[-2])/2. Using the bottom spacing here is exact only on
         # a symmetric grid; on 'bottom'/'double' stretching the two differ by
         # orders of magnitude.
-        u_mean_top = torch.mean(u[:, :, -2], dtype=torch.float64)
+        u_mean_top = torch.mean(u[:-1, :, -2], dtype=torch.float64)
         dist_top = 0.5 * (z_c[-1] - z_c[-2])
         tau_top = nu * u_mean_top / dist_top
         u_tau_top = torch.sqrt(torch.abs(tau_top))
@@ -556,9 +556,11 @@ def save_flow_fields(u, v, w, p, z_c, z_f, Lx, Ly, step, time, u_tau, forcing, r
     import torch
     filepath = os.path.join(results_folder, filename)
 
-    # Convert tensors to numpy (handle both GPU and CPU tensors)
-    u_np = u.cpu().numpy() if torch.is_tensor(u) else u
-    v_np = v.cpu().numpy() if torch.is_tensor(v) else v
+    # Convert tensors to numpy (handle both GPU and CPU tensors). The file holds u
+    # without its plane nx+1 and v without its plane ny+1, which are periodic images.
+    nx, ny = p.shape[0] - 2, p.shape[1] - 2
+    u_np = (u.cpu().numpy() if torch.is_tensor(u) else u)[:nx + 1]
+    v_np = (v.cpu().numpy() if torch.is_tensor(v) else v)[:, :ny + 1]
     w_np = w.cpu().numpy() if torch.is_tensor(w) else w
     p_np = p.cpu().numpy() if torch.is_tensor(p) else p
     z_c_np = z_c.cpu().numpy() if torch.is_tensor(z_c) else z_c
@@ -622,4 +624,12 @@ def load_flow_fields(filepath, device='cpu'):
         'forcing': float(data['forcing'])
     }
 
+    fields['u'], fields['v'] = with_far_ghosts(fields['u'], fields['v'])
     return fields
+
+
+def with_far_ghosts(u, v):
+    """u with its plane nx+1 and v with its plane ny+1, the periodic images of planes
+    1: the layout in memory. Field files, and the routines that build a start field,
+    have u as (nx+1, ny+2, nz+2) and v as (nx+2, ny+1, nz+2)."""
+    return torch.cat([u, u[1:2]], dim=0), torch.cat([v, v[:, 1:2]], dim=1)

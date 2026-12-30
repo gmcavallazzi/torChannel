@@ -79,13 +79,23 @@ import numpy as np
 import torch
 
 from torchannel import stencils
+from torchannel.parallel import fill_periodic
 
 
 class Scalar:
 
     def __init__(self, cfg, nx, ny, nz, dx, dy, z_c, dz_c, dz_f, nu, device,
-                 dtype=torch.float64, solid=None):
+                 dtype=torch.float64, solid=None, solid_ghosted=None, slabs=None, whole=None):
+        """With `slabs` on several processes nx, ny are those of this process's slab,
+        `whole` = (nx, ny) of the domain, and solid_ghosted is the solid with one more
+        layer of cells around it in x and y (Obstacles.solid_ghosted)."""
         self.nx, self.ny, self.nz = nx, ny, nz
+        self.slabs = slabs
+        self._cut = None if slabs is None or slabs.size == 1 else slabs.axis
+        self._whole = (nx, ny) if whole is None else tuple(whole)
+        self._origin = [0, 0]                       # of this slab, in cells of the domain
+        if self._cut is not None:
+            self._origin[self._cut] = slabs.part(self._whole[self._cut]).start
         self.dx, self.dy = dx, dy
         self.alpha = nu / float(cfg.get('Sc', 1.0))
         self._isct = 1.0 / float(cfg.get('Sc_t', 0.9))
@@ -114,20 +124,24 @@ class Scalar:
                             device=device, dtype=dtype)
         self._rhs_prev = None       # AB2 history
         self._buffers = [None, None]    # where the fused kernel writes the right-hand side
-        self._fluid_ghosted = None      # its copy of the fluid cells, shaped like c
+        self._fluid_ghosted = None      # the fluid cells in the shape of c, for that kernel
         self._open = None           # per direction: 1 on the faces between two fluid cells
         self._fluid = None          # 1 in the fluid cells
         self._smooth = None         # per direction: 1 in the cells with two fluid neighbours
         if solid is not None:
-            fluid = ~solid
-            self._open = tuple(m.to(dtype) for m in self._open_faces(fluid))
+            if solid_ghosted is None:               # the whole domain: periodic images
+                g = torch.cat([solid[-1:], solid, solid[:1]], dim=0)
+                solid_ghosted = torch.cat([g[:, -1:], g, g[:, :1]], dim=1)
+            fluid, g = ~solid, ~solid_ghosted       # g: with a layer more in x and y
+            self._open = tuple(m.to(dtype) for m in self._open_faces(fluid, g))
             self._fluid = fluid.to(dtype)
+            self._fluid_ghosted = torch.nn.functional.pad(g.to(dtype), (1, 1), value=1.0).contiguous()
             if self.scheme == 'limited':
                 wall = torch.ones_like(fluid[:, :, :1])
                 below, above = torch.cat([wall, fluid[:, :, :-1]], 2), torch.cat([fluid[:, :, 1:], wall], 2)
                 self._smooth = tuple(m.to(dtype) for m in (
-                    fluid & fluid.roll(1, 0) & fluid.roll(-1, 0),
-                    fluid & fluid.roll(1, 1) & fluid.roll(-1, 1), fluid & below & above))
+                    fluid & g[:-2, 1:-1] & g[2:, 1:-1],
+                    fluid & g[1:-1, :-2] & g[1:-1, 2:], fluid & below & above))
             self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
         self._read_sources(cfg.get('sources') or [], z_c)
         self.apply_bc()
@@ -148,9 +162,10 @@ class Scalar:
 
     def _read_sources(self, sources, z_c):
         """Each source as the index ranges of its cells: (slices, number[, tau])."""
-        centres = ((torch.arange(self.nx, dtype=torch.float64) + 0.5) * self.dx,
-                   (torch.arange(self.ny, dtype=torch.float64) + 0.5) * self.dy,
+        centres = ((torch.arange(self._whole[0], dtype=torch.float64) + 0.5) * self.dx,
+                   (torch.arange(self._whole[1], dtype=torch.float64) + 0.5) * self.dy,
                    z_c[1:-1].to(torch.float64).cpu())
+        mine = [(o, o + n) for o, n in zip(self._origin, (self.nx, self.ny))] + [(0, self.nz)]
         self._rates, self._relax, self._patches = [], [], []
         for n, src in enumerate(sources):
             kind, box = src.get('type'), [float(b) for b in src.get('box', [])]
@@ -163,6 +178,10 @@ class Scalar:
                 if len(inside) == 0:
                     raise ValueError(f"scalar.sources[{n}]: no cell centre inside the box {box}")
                 cells.append(slice(int(inside[0]), int(inside[-1]) + 1))
+            # the part of the box in this process's slab, in its own cells
+            cells = [slice(max(s.start, lo) - lo, min(s.stop, hi) - lo) for s, (lo, hi) in zip(cells, mine)]
+            if any(s.stop <= s.start for s in cells[:2]):
+                continue
             if kind == 'rate':
                 self._rates.append((tuple(cells), float(src['rate'])))
             elif kind == 'relax':
@@ -172,20 +191,19 @@ class Scalar:
                                       float(src['value'])))
 
     @staticmethod
-    def _open_faces(fluid):
+    def _open_faces(fluid, g):
         """Faces a flux may cross, shaped like the fluxes of `rhs`: both cells fluid
-        (cyclic in x and y), and at the two walls the cell next to the wall."""
-        ox = torch.cat([fluid[-1:] & fluid[:1], fluid[:-1] & fluid[1:], fluid[-1:] & fluid[:1]], dim=0)
-        side = fluid[:, -1:] & fluid[:, :1]
-        oy = torch.cat([side, fluid[:, :-1] & fluid[:, 1:], side], dim=1)
+        (g is fluid with a layer more in x and y), and at the two walls the cell next
+        to the wall."""
+        ox = g[:-1, 1:-1] & g[1:, 1:-1]
+        oy = g[1:-1, :-1] & g[1:-1, 1:]
         oz = torch.cat([fluid[:, :, :1], fluid[:, :, :-1] & fluid[:, :, 1:], fluid[:, :, -1:]], dim=2)
         return ox, oy, oz
 
     def apply_bc(self):
         """Ghost cells: periodic in x and y, value or gradient at the two walls."""
         c = self.c
-        c[0] = c[-2];        c[-1] = c[1]
-        c[:, 0] = c[:, -2];  c[:, -1] = c[:, 1]
+        fill_periodic(self.slabs, c)
         (kind_b, val_b), (kind_t, val_t) = self.bc
         if kind_b == 'dirichlet':
             c[:, :, 0] = 2.0 * val_b - c[:, :, 1]
@@ -223,8 +241,10 @@ class Scalar:
         if self._smooth is not None:
             h = [s * m for s, m in zip(h, self._smooth)]
         # the slopes of the ghost cells: periodic in x and y, none beyond the walls
-        hx = torch.cat([h[0][-1:], h[0], h[0][:1]], dim=0)
-        hy = torch.cat([h[1][:, -1:], h[1], h[1][:, :1]], dim=1)
+        hx = torch.cat([h[0][-1:], h[0], h[0][:1]], dim=0)       # the slopes one cell beyond:
+        hy = torch.cat([h[1][:, -1:], h[1], h[1][:, :1]], dim=1)    # periodic images ...
+        if self._cut is not None:                                   # ... or the neighbours' slopes
+            self.slabs.halo(hx if self._cut == 0 else hy)
         hz = torch.nn.functional.pad(h[2], (1, 1))
         return (torch.where(u > 0, lo[0] + hx[:-1], hi[0] - hx[1:]),
                 torch.where(v > 0, lo[1] + hy[:, :-1], hi[1] - hy[:, 1:]),
@@ -249,14 +269,11 @@ class Scalar:
         c = self.c
         if not stencils.available(c, u, v, w):
             return None
+        if self.scheme == 'limited' and self._cut is not None:
+            return None     # the kernel takes the cells two away by wrapping the index
         n = 0 if self._rhs_prev is not self._buffers[0] else 1
         if self._buffers[n] is None:
             self._buffers[n] = torch.empty(self.nx, self.ny, self.nz, dtype=c.dtype, device=c.device)
-        if self._fluid is not None and self._fluid_ghosted is None:
-            g = torch.nn.functional.pad(self._fluid, (1, 1, 1, 1, 1, 1), value=1.0)
-            g[0], g[-1] = g[-2].clone(), g[1].clone()
-            g[:, 0], g[:, -1] = g[:, -2].clone(), g[:, 1].clone()
-            self._fluid_ghosted = g.contiguous()
         out = self._buffers[n]
         ok = stencils.scalar_rhs_(c, u, v, w, out, self.nx, self.ny, self.nz, self.dx, self.dy,
                                   self._idz_c.view(-1), self._idz_f.view(-1), self._rz.view(-1),
@@ -276,11 +293,12 @@ class Scalar:
             return a if nut is None else a + (0.5 * self._isct) * (nut[lo] + nut[hi])
 
         # advective minus diffusive flux at every face of the interior cells
-        cx, cy, cz = self._face_values(u[:, J, K], v[I, :, K], w[I, J, :])
+        ux, vy = u[0:nx + 1, J, K], v[I, 0:ny + 1, K]         # the faces 0..n of each cell row
+        cx, cy, cz = self._face_values(ux, vy, w[I, J, :])
         lo, hi = (slice(None, -1), J, K), (slice(1, None), J, K)
-        fx = cx * u[:, J, K] - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
+        fx = cx * ux - diffusivity(lo, hi) * self._idx * (c[hi] - c[lo])
         lo, hi = (I, slice(None, -1), K), (I, slice(1, None), K)
-        fy = cy * v[I, :, K] - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
+        fy = cy * vy - diffusivity(lo, hi) * self._idy * (c[hi] - c[lo])
         lo, hi = (I, J, slice(None, -1)), (I, J, slice(1, None))
         fz = cz * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
@@ -377,7 +395,10 @@ class Scalar:
         with np.load(path) as data:
             if 'c' not in data:
                 return False
-            c = torch.tensor(data['c'], device=self.c.device).to(self.c.dtype)
+            c = torch.tensor(data['c'])
+        if self._cut is not None:                   # the file holds the whole domain
+            c = self.slabs.of_field(c, self._whole[self._cut])
+        c = c.to(self.c.device).to(self.c.dtype)
         if c.shape != self.c.shape:
             raise ValueError(f"scalar in {path} has shape {tuple(c.shape)}, "
                              f"expected {tuple(self.c.shape)}")

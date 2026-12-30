@@ -32,6 +32,8 @@ import os
 import numpy as np
 import torch
 
+from torchannel.parallel import fill_periodic
+
 
 def velocity_gradient(u, v, w, nx, ny, nz, dx, dy, dz_c, dz_f):
     """All nine du_i/dx_j at the interior cell centres, as g[i][j].
@@ -117,24 +119,23 @@ MODELS = {
 def _sgs_terms(u, v, w, nut, open_xy, open_xz, open_yz, nx, ny, nz, idx, idy, idz_c, idz_f):
     """sgs_rhs with the reciprocal spacings (idx, idy floats; idz_c, idz_f tensors)."""
     X, Y, Z = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
-    ue = torch.cat([u, u[1:2]], dim=0)          # ue[nx+1] == u[1], see advection_u
-    ve = torch.cat([v, v[:, 1:2]], dim=1)
+    FX, FY = slice(0, nx + 1), slice(0, ny + 1)        # the faces 0..n of an edge axis
 
     # Normal stresses at cell centres (one periodic ghost cell past the seam).
-    t11 = 2.0 * nut[1:nx + 2, Y, Z] * (ue[1:nx + 2, Y, Z] - ue[0:nx + 1, Y, Z]) * idx
-    t22 = 2.0 * nut[X, 1:ny + 2, Z] * (ve[X, 1:ny + 2, Z] - ve[X, 0:ny + 1, Z]) * idy
+    t11 = 2.0 * nut[1:nx + 2, Y, Z] * (u[1:nx + 2, Y, Z] - u[0:nx + 1, Y, Z]) * idx
+    t22 = 2.0 * nut[X, 1:ny + 2, Z] * (v[X, 1:ny + 2, Z] - v[X, 0:ny + 1, Z]) * idy
     t33 = 2.0 * nut[X, Y, Z] * (w[X, Y, 1:nz + 1] - w[X, Y, 0:nz]) * idz_f
 
     # Shear stresses on edges. Index e of an edge axis is the face between cells
     # e and e+1, e = 0..n. The edge viscosity is the mean of the four cells around it.
     nx_ = 0.5 * (nut[:-1] + nut[1:])                       # x-faces 0..nx
     n12 = 0.5 * (nx_[:, :-1, Z] + nx_[:, 1:, Z]) * open_xy
-    t12 = n12 * ((u[:, 1:, Z] - u[:, :-1, Z]) * idy + (v[1:, :, Z] - v[:-1, :, Z]) * idx)
+    t12 = n12 * ((u[FX, 1:, Z] - u[FX, :-1, Z]) * idy + (v[1:, FY, Z] - v[:-1, FY, Z]) * idx)
     n13 = 0.5 * (nx_[:, Y, :-1] + nx_[:, Y, 1:]) * open_xz
-    t13 = n13 * ((u[:, Y, 1:] - u[:, Y, :-1]) * idz_c + (w[1:, Y, :] - w[:-1, Y, :]) * idx)
+    t13 = n13 * ((u[FX, Y, 1:] - u[FX, Y, :-1]) * idz_c + (w[1:, Y, :] - w[:-1, Y, :]) * idx)
     ny_ = 0.5 * (nut[X, :-1] + nut[X, 1:])                 # y-faces 0..ny
     n23 = 0.5 * (ny_[:, :, :-1] + ny_[:, :, 1:]) * open_yz
-    t23 = n23 * ((v[X, :, 1:] - v[X, :, :-1]) * idz_c + (w[X, 1:, :] - w[X, :-1, :]) * idy)
+    t23 = n23 * ((v[X, FY, 1:] - v[X, FY, :-1]) * idz_c + (w[X, 1:, :] - w[X, :-1, :]) * idy)
 
     rhs_u = ((t11[1:] - t11[:-1]) * idx
              + (t12[1:, 1:] - t12[1:, :-1]) * idy
@@ -196,7 +197,8 @@ class SubgridModel:
     """Owns nu_t and adds the SGS term to the explicit momentum RHS."""
 
     def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu,
-                 top_wall_bc_type, obstacles=None):
+                 top_wall_bc_type, obstacles=None, slabs=None):
+        self.slabs = slabs          # several processes: nx, ny are the slab's
         name = str(cfg.get("model", "wale")).lower()
         if name not in MODELS:
             raise ValueError(f"Unknown les.model: {name!r}. Choose from {sorted(MODELS)}")
@@ -243,8 +245,7 @@ class SubgridModel:
             nut = nut.masked_fill(self.solid, 0.0)
         n = self.nu_t
         n[1:-1, 1:-1, 1:-1] = nut
-        n[0] = n[-2];        n[-1] = n[1]
-        n[:, 0] = n[:, -2];  n[:, -1] = n[:, 1]
+        fill_periodic(self.slabs, n)
         # Odd reflection: exactly zero ON a no-slip wall. Even at a free-slip lid.
         n[:, :, 0] = -n[:, :, 1]
         n[:, :, -1] = n[:, :, -2] if self.top_wall_bc_type == 'neumann' else -n[:, :, -2]

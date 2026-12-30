@@ -20,6 +20,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch.set_default_dtype(torch.float64)
 
+# Velocities as the solver holds them: u with a ghost plane at nx+1 and v at ny+1,
+# periodic images of planes 1. The arrays are drawn in their old shape, so that
+# the numbers of these tests are what they always were.
+_fx = lambda u: torch.cat([u, u[1:2]], dim=0)
+_fy = lambda v: torch.cat([v, v[:, 1:2]], dim=1)
+
 from torchannel.projection_fft import initialize_fft_solver, solve_poisson_fft
 from torchannel.tridiag import pcr_solve
 from torchannel.turbstats import TurbulenceStats
@@ -127,8 +133,8 @@ def test_projection_makes_velocity_divergence_free(top_bc, method):
     from torchannel.solver import apply_bc_all
 
     torch.manual_seed(1)
-    u = torch.randn(nx + 1, ny + 2, nz + 2)
-    v = torch.randn(nx + 2, ny + 1, nz + 2)
+    u = _fx(torch.randn(nx + 1, ny + 2, nz + 2))
+    v = _fy(torch.randn(nx + 2, ny + 1, nz + 2))
     w = torch.randn(nx + 2, ny + 2, nz + 1)
     apply_bc_all(u, v, w, top_bc)
 
@@ -211,8 +217,8 @@ def test_divergence_of_uniform_flow_is_zero():
     dx, dy = 1.0 / nx, 1.0 / ny
     _, _, dz_f, _ = generate_grid(1.6, nz, Lz, stretching_type="bottom")
 
-    u = torch.ones(nx + 1, ny + 2, nz + 2)
-    v = torch.zeros(nx + 2, ny + 1, nz + 2)
+    u = _fx(torch.ones(nx + 1, ny + 2, nz + 2))
+    v = _fy(torch.zeros(nx + 2, ny + 1, nz + 2))
     w = torch.zeros(nx + 2, ny + 2, nz + 1)
 
     div = compute_divergence(u, v, w, nx, ny, nz, dx, dy, dz_f)
@@ -228,8 +234,8 @@ def _turbulent_like_field(nx, ny, nz, top_bc="dirichlet", seed=3):
     from torchannel.solver import apply_bc_all
 
     torch.manual_seed(seed)
-    u = torch.randn(nx + 1, ny + 2, nz + 2)
-    v = torch.randn(nx + 2, ny + 1, nz + 2)
+    u = _fx(torch.randn(nx + 1, ny + 2, nz + 2))
+    v = _fy(torch.randn(nx + 2, ny + 1, nz + 2))
     w = torch.randn(nx + 2, ny + 2, nz + 1)
     apply_bc_all(u, v, w, top_bc)
     return u, v, w
@@ -447,11 +453,11 @@ def test_normal_stresses_are_not_filtered_by_interpolation():
                             1.0, 1.0, 1e-3, Re_tau_target=180.0, device="cpu",
                             top_wall_bc_type="dirichlet")
 
-    u = torch.zeros(nx + 1, ny + 2, nz + 2)
-    v = torch.zeros(nx + 2, ny + 1, nz + 2)
+    u = _fx(torch.zeros(nx + 1, ny + 2, nz + 2))
+    v = _fy(torch.zeros(nx + 2, ny + 1, nz + 2))
     w = torch.zeros(nx + 2, ny + 2, nz + 1)
-    sign = torch.tensor([(-1.0) ** i for i in range(nx + 1)]).view(-1, 1, 1)
-    u += A * sign                       # x-Nyquist; u[0] == u[nx] since nx is even
+    sign = torch.tensor([(-1.0) ** i for i in range(nx + 2)]).view(-1, 1, 1)
+    u += A * sign                       # x-Nyquist; periodic since nx is even
     stats.accumulate_statistics(u, v, w, u_tau_current=1.0)
 
     uu = stats.finalize_statistics()["uu_mean"]
@@ -493,8 +499,8 @@ def test_reynolds_stress_includes_plane_mean_unsteadiness():
     offsets = [0.3, -0.3, 0.3, -0.3]                       # var_t(U) = 0.09 exactly
 
     for off in offsets:
-        u = torch.zeros(nx + 1, ny + 2, nz + 2)
-        v = torch.zeros(nx + 2, ny + 1, nz + 2)
+        u = _fx(torch.zeros(nx + 1, ny + 2, nz + 2))
+        v = _fy(torch.zeros(nx + 2, ny + 1, nz + 2))
         w = torch.zeros(nx + 2, ny + 2, nz + 1)
         u[:, 1:ny + 1, 1:nz + 1] = pattern + off
         stats.accumulate_statistics(u, v, w, u_tau_current=1.0)
@@ -714,8 +720,7 @@ def test_crank_nicolson_halves_use_the_same_laplacian(component):
     z_f, z_c, dz_f, dz_c = generate_grid(2.0, nz, 1.0, stretching_type="bottom")
     at_faces = component == "w"
     gen = torch.Generator().manual_seed(0)
-    shape = {"u": (nx + 1, ny + 2, nz + 2), "v": (nx + 2, ny + 1, nz + 2),
-             "w": (nx + 2, ny + 2, nz + 1)}[component]
+    shape = (nx + 2, ny + 2, nz + 1 if at_faces else nz + 2)
     q = torch.rand(shape, generator=gen, dtype=torch.float64)
 
     if at_faces:                                   # wall values are kept (blowing/suction)
@@ -753,8 +758,8 @@ def test_face_uw_is_the_flux_the_solver_transports():
     nx, ny, nz = 8, 6, 12
     z_f, z_c, dz_f, dz_c = generate_grid(2.0, nz, 2.0, stretching_type="symmetric")
     gen = torch.Generator().manual_seed(1)
-    u = torch.rand(nx + 1, ny + 2, nz + 2, generator=gen)
-    v = torch.rand(nx + 2, ny + 1, nz + 2, generator=gen)
+    u = _fx(torch.rand(nx + 1, ny + 2, nz + 2, generator=gen))
+    v = _fy(torch.rand(nx + 2, ny + 1, nz + 2, generator=gen))
     w = torch.rand(nx + 2, ny + 2, nz + 1, generator=gen)
     w -= w[1:-1, 1:-1].mean(dim=(0, 1))           # what continuity guarantees
     apply_bc_all(u, v, w)
