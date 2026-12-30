@@ -269,6 +269,8 @@ class Scalar:
         nx, ny, nz = self.nx, self.ny, self.nz
         c, a = self.c, self.alpha
         I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+        if nut is not None:
+            nut = nut.to(c.dtype)       # the model's may be float32: no silent promotion
 
         def diffusivity(lo, hi):
             return a if nut is None else a + (0.5 * self._isct) * (nut[lo] + nut[hi])

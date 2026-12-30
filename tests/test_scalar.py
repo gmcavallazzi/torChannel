@@ -171,13 +171,31 @@ def test_fused_rhs_matches_the_operators(dtype, tol, n, scheme, les, solids):
     s.c[1:-1, 1:-1, 1:-1] = r(nx, ny, nz) * (1.0 if solid is None else (~solid).to(dtype))
     s.apply_bc()
     u, v, w = r(nx + 1, ny + 2, nz + 2) - 0.5, r(nx + 2, ny + 1, nz + 2) - 0.5, r(nx + 2, ny + 2, nz + 1) - 0.5
-    nut = 0.05 * r(nx + 2, ny + 2, nz + 2) if les else None
+    nut = 0.05 * r(nx + 2, ny + 2, nz + 2).float() if les else None      # float32, as the model's
     ref = s._rhs_eager(u, v, w, nut)
     out = s._rhs_fused(u, v, w, nut)
     assert out is not None, "the kernel did not run"
     assert (out - ref).abs().max() <= tol * ref.abs().max()
     if solid is not None:
         assert float(out[solid].abs().max()) == 0.0
+
+
+@pytest.mark.gpu
+@CUDA
+@pytest.mark.parametrize("scheme", ["central", "limited"])
+def test_the_solver_gives_the_same_scalar_on_the_gpu(tmp_path, scheme):
+    """A cube, LES, buoyancy and a source: the kernel in the time loop against the CPU."""
+    fields = {}
+    for device in ("cpu", "cuda"):
+        flow = ChannelFlow(_city(tmp_path / device, sections={
+            'compute': {'device': device}, 'les': {'enabled': True, 'model': 'wale'}},
+            scheme=scheme, enabled=True, buoyancy=0.5, initial=1.0,
+            sources=[{'type': 'rate', 'box': [0.0, 1.0, 0.0, 1.0, 0.0, 0.2], 'rate': 2.0}]))
+        for _ in range(12):
+            flow.step_imex(flow.dt)
+        fields[device] = (flow.scalar.c.cpu(), flow.w.cpu())
+    for on_cpu, on_gpu in zip(*fields.values()):
+        assert (on_cpu - on_gpu).abs().max() < 1e-9      # nu_t is float32: 1e-11 measured
 
 
 # ---- sources
