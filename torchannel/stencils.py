@@ -192,9 +192,9 @@ if _HAVE_TRITON:
         tl.store(pw, tl.load(pw, mask=mw) - dt * gz, mask=mw)
 
     @triton.jit
-    def _half_slope(dm, dp, centred):
-        # monotonized-central limiter, as Scalar._face_values
-        size = tl.minimum(tl.minimum(tl.abs(dm), tl.abs(dp)), tl.abs(centred))
+    def _half_slope_of(dm, dp, weight):
+        # monotonized-central limiter, as Scalar._face_values: weight is 1/4 on a uniform grid
+        size = tl.minimum(tl.minimum(tl.abs(dm), tl.abs(dp)), tl.abs(weight * (dm + dp)))
         return tl.where(dm * dp > 0, tl.where(dp > 0, size, -size), 0.0)
 
     @triton.jit
@@ -264,31 +264,29 @@ if _HAVE_TRITON:
             dypp = _ld(c, cs0, cs1, i, jpp, k, m) - cyp
             dzmm = czm - _ld(c, cs0, cs1, i, j, k - 2, m & low)
             dzpp = _ld(c, cs0, cs1, i, j, k + 2, m & high) - czp
+            # the slope of the cell upstream of each face only: a third fewer than one
+            # per cell. Beyond the walls the weight read is 0, and with it the slope.
             rm = tl.load(rz + k - 2, mask=(k >= 2) & (k <= nz), other=0.0)[None, :]
             rc = tl.load(rz + k - 1, mask=k <= nz, other=0.0)[None, :]
             rp = tl.load(rz + k, mask=k <= nz - 1, other=0.0)[None, :]
-            hxm = _half_slope(dxmm, dxm, 0.25 * (dxmm + dxm))
-            hxc = _half_slope(dxm, dxp, 0.25 * (dxm + dxp))
-            hxp = _half_slope(dxp, dxpp, 0.25 * (dxp + dxpp))
-            hym = _half_slope(dymm, dym, 0.25 * (dymm + dym))
-            hyc = _half_slope(dym, dyp, 0.25 * (dym + dyp))
-            hyp = _half_slope(dyp, dypp, 0.25 * (dyp + dypp))
-            hzm = tl.where(low, _half_slope(dzmm, dzm, rm * (dzmm + dzm)), 0.0)
-            hzc = _half_slope(dzm, dzp, rc * (dzm + dzp))
-            hzp = tl.where(high, _half_slope(dzp, dzpp, rp * (dzp + dzpp)), 0.0)
+            pxm, pxp, pym, pyp, pzm, pzp = uxm > 0, uxp > 0, vym > 0, vyp > 0, wzm > 0, wzp > 0
+            hxm = _half_slope_of(tl.where(pxm, dxmm, dxm), tl.where(pxm, dxm, dxp), 0.25)
+            hxp = _half_slope_of(tl.where(pxp, dxm, dxp), tl.where(pxp, dxp, dxpp), 0.25)
+            hym = _half_slope_of(tl.where(pym, dymm, dym), tl.where(pym, dym, dyp), 0.25)
+            hyp = _half_slope_of(tl.where(pyp, dym, dyp), tl.where(pyp, dyp, dypp), 0.25)
+            hzm = _half_slope_of(tl.where(pzm, dzmm, dzm), tl.where(pzm, dzm, dzp), tl.where(pzm, rm, rc))
+            hzp = _half_slope_of(tl.where(pzp, dzm, dzp), tl.where(pzp, dzp, dzpp), tl.where(pzp, rc, rp))
             if HAS_SOLID:       # no slope in a cell that touches a solid along the direction
-                hxm *= _ld(fl, fs0, fs1, imm, j, k, m) * fxm * fc
-                hxc *= fxm * fc * fxp
-                hxp *= fc * fxp * _ld(fl, fs0, fs1, ipp, j, k, m)
-                hym *= _ld(fl, fs0, fs1, i, jmm, k, m) * fym * fc
-                hyc *= fym * fc * fyp
-                hyp *= fc * fyp * _ld(fl, fs0, fs1, i, jpp, k, m)
-                hzm *= _ld(fl, fs0, fs1, i, j, k - 2, m & low) * fzm * fc
-                hzc *= fzm * fc * fzp
-                hzp *= fc * fzp * _ld(fl, fs0, fs1, i, j, k + 2, m & high)
-            axm, axp = tl.where(uxm > 0, cxm + hxm, cc - hxc), tl.where(uxp > 0, cc + hxc, cxp - hxp)
-            aym, ayp = tl.where(vym > 0, cym + hym, cc - hyc), tl.where(vyp > 0, cc + hyc, cyp - hyp)
-            azm, azp = tl.where(wzm > 0, czm + hzm, cc - hzc), tl.where(wzp > 0, cc + hzc, czp - hzp)
+                sx, sy, sz = fxm * fc * fxp, fym * fc * fyp, fzm * fc * fzp
+                hxm *= tl.where(pxm, _ld(fl, fs0, fs1, imm, j, k, m) * fxm * fc, sx)
+                hxp *= tl.where(pxp, sx, fc * fxp * _ld(fl, fs0, fs1, ipp, j, k, m))
+                hym *= tl.where(pym, _ld(fl, fs0, fs1, i, jmm, k, m) * fym * fc, sy)
+                hyp *= tl.where(pyp, sy, fc * fyp * _ld(fl, fs0, fs1, i, jpp, k, m))
+                hzm *= tl.where(pzm, _ld(fl, fs0, fs1, i, j, k - 2, m & low) * fzm * fc, sz)
+                hzp *= tl.where(pzp, sz, fc * fzp * _ld(fl, fs0, fs1, i, j, k + 2, m & high))
+            axm, axp = tl.where(pxm, cxm + hxm, cc - hxm), tl.where(pxp, cc + hxp, cxp - hxp)
+            aym, ayp = tl.where(pym, cym + hym, cc - hym), tl.where(pyp, cc + hyp, cyp - hyp)
+            azm, azp = tl.where(pzm, czm + hzm, cc - hzm), tl.where(pzp, cc + hzp, czp - hzp)
 
         # ---- advective minus diffusive flux
         izm = tl.load(idzc + km, mask=k <= nz, other=0.0)[None, :]
