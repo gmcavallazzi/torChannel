@@ -19,7 +19,7 @@ NX, NY, NZ, LX, LY, LZ = 8, 6, 12, 4.0, 2.0, 1.0
 
 def _scalar(nx=NX, nz=NZ, stretching="bottom", nu=1e-2, **cfg):
     _, z_c, dz_f, dz_c = generate_grid(1.6, nz, LZ, stretching_type=stretching)
-    return Scalar(cfg, nx, NY, nz, LX / nx, LY / NY, dz_c, dz_f, nu, "cpu"), z_c
+    return Scalar(cfg, nx, NY, nz, LX / nx, LY / NY, z_c, dz_c, dz_f, nu, "cpu"), z_c
 
 
 def _velocity(nx=NX, nz=NZ, seed=3):
@@ -81,6 +81,58 @@ def test_advection_is_second_order():
         return float((s.c - exact)[1:-1].abs().max())
 
     assert error(32) / error(64) == pytest.approx(4.0, rel=0.1)
+
+
+# ---- sources
+
+def _at_rest(s, steps, dt):
+    u, v, w = (torch.zeros_like(f) for f in _velocity())
+    for _ in range(steps):
+        s.step(u, v, w, dt)
+
+
+def test_rate_source_adds_at_its_rate():
+    """Over a box of 4 x 3 cells and the lower half: the total grows by rate * volume * time."""
+    s, _ = _scalar(stretching="uniform", sources=[
+        {"type": "rate", "box": [1.0, 3.0, 0.5, 1.5, 0.0, 0.5], "rate": 3.0}])
+    _at_rest(s, 10, 1e-3)
+    assert s.total() == pytest.approx(3.0 * (2.0 * 1.0 * 0.5) * 10 * 1e-3, rel=1e-12)
+    assert float(s.c[1:-1, 1:-1, 1:-1][:2].abs().max()) < 1e-3 * float(s.c.max())    # x < 1: only diffusion
+
+
+def test_relaxation_follows_the_exponential():
+    s, _ = _scalar(nu=1e-12, sources=[
+        {"type": "relax", "box": [0.0, 4.0, 0.0, 2.0, 0.0, 1.0], "value": 2.0, "tau": 0.5},
+        {"type": "relax", "box": [1.0, 2.0, 0.0, 2.0, 0.0, 1.0], "value": -1.0}])       # held
+    _at_rest(s, 100, 1e-2)
+    inner = s.c[1:-1, 1:-1, 1:-1]
+    assert torch.allclose(inner[4:], torch.tensor(2.0 * (1.0 - math.exp(-1.0 / 0.5))), rtol=1e-12)
+    assert torch.equal(inner[2:4], torch.full_like(inner[2:4], -1.0))
+
+
+def test_wall_patch_over_the_whole_wall_is_the_wall_value():
+    torch.manual_seed(4)
+    field = torch.rand(NX, NY, NZ)
+    patch, _ = _scalar(sources=[{"type": "wall", "box": [0.0, LX, 0.0, LY], "value": 1.5}])
+    wall, _ = _scalar(bottom={"type": "dirichlet", "value": 1.5})
+    for s in (patch, wall):
+        s.c[1:-1, 1:-1, 1:-1] = field
+        s.apply_bc()
+        for _ in range(5):
+            s.step(*_velocity(), 1e-3)
+    assert torch.equal(patch.c[1:-1, 1:-1], wall.c[1:-1, 1:-1])      # the ghosts of the periodic sides aside
+
+
+def test_wall_patch_feeds_only_its_own_cells():
+    s, _ = _scalar(sources=[{"type": "wall", "box": [1.0, 2.0, 0.0, 1.0], "value": 1.0}])
+    _at_rest(s, 1, 1e-3)
+    fed = (s.c[1:-1, 1:-1, 1] > 0).nonzero()
+    assert fed[:, 0].unique().tolist() == [2, 3] and fed[:, 1].unique().tolist() == [0, 1, 2]
+
+
+def test_a_source_box_without_cells_is_refused():
+    with pytest.raises(ValueError, match="no cell centre"):
+        _scalar(sources=[{"type": "rate", "box": [0.0, 0.1, 0.0, 2.0, 0.0, 1.0], "rate": 1.0}])
 
 
 # ---- inside the solver
@@ -212,6 +264,17 @@ def test_obstacles_keep_the_scalar_out_and_conserve_it(tmp_path):
     assert float(inner[solid].abs().max()) == 0.0
     assert s.total() == pytest.approx(before, rel=1e-13)
     assert float(inner[~solid].std()) < 0.28                # and it did mix (0.289 at the start)
+
+
+def test_sources_leave_the_solids_empty(tmp_path):
+    everywhere = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+    flow = ChannelFlow(_city(tmp_path, sources=[
+        {'type': 'rate', 'box': everywhere, 'rate': 1.0},
+        {'type': 'relax', 'box': everywhere, 'value': 3.0, 'tau': 0.1}]))
+    for _ in range(5):
+        flow.step_imex(2e-3)
+    inner, solid = flow.scalar.c[1:-1, 1:-1, 1:-1], flow.obstacles.solid
+    assert float(inner[solid].abs().max()) == 0.0 and float(inner[~solid].min()) > 0.0
 
 
 def test_a_uniform_scalar_around_obstacles_moves_only_by_the_leak(tmp_path):

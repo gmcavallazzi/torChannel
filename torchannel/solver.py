@@ -406,7 +406,7 @@ class ChannelFlow:
                              "the canopy")
         from torchannel.scalar import Scalar
         solid = None if self.obstacles is None else self.obstacles.solid
-        self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy,
+        self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy, self.z_c,
                              self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
                              solid=solid)
         limit = self.scalar.diffusive_dt()

@@ -420,7 +420,15 @@ scalar:
   top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
   buoyancy: 0.0                             # acceleration along z per unit of c (0: passive)
   reference: 0.0                            # the c that feels no buoyancy
+  sources:                                  # on the cells whose centres are in the box
+    - {type: rate,  box: [x0, x1, y0, y1, z0, z1], rate: 2.0}                # added to dc/dt
+    - {type: relax, box: [x0, x1, y0, y1, z0, z1], value: 0.0, tau: 0.05}    # c -> value over tau
+    - {type: wall,  box: [x0, x1, y0, y1], value: 1.0}                       # bottom wall held at value
 ```
+
+A `relax` source with `tau: 0` (the default) holds the value. With a value of 0 over a slab
+across the flow it removes the scalar before it re-enters through the periodic side. A
+`wall` source overrides `bottom` over its rectangle: a ground-level area source.
 
 So far it runs with `time.scheme: AB2`, with or without obstacles and LES, not with the
 canopy. With LES the diffusivity gains `nu_t / Sc_t`. Nothing crosses the surface of an obstacle (zero gradient there) and the

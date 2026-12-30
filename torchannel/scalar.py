@@ -26,6 +26,12 @@ stays zero inside the solids.
 With LES the diffusivity at each face gains nu_t / Sc_t, nu_t being the mean of
 the two cells.
 
+Sources act on the cells whose centres lie in a box [x0, x1, y0, y1, z0, z1]:
+`rate` adds to dc/dt, `relax` pulls c towards a value over the time tau (tau = 0
+holds it there: a held concentration, or a zone that removes the scalar before it
+comes back through a periodic side). `wall` holds the bottom wall at a value over
+the rectangle [x0, x1, y0, y1], whatever `bottom` says elsewhere.
+
 So far: AB2 only, with or without obstacles and LES (no canopy yet).
 
 Config::
@@ -39,7 +45,13 @@ Config::
       top:    {type: neumann, value: 0.0}       # the default at both walls
       buoyancy: 0.0                             # acceleration along z per unit of c
       reference: 0.0                            # the c that feels no buoyancy
+      sources:
+        - {type: rate,  box: [0, 1, 0, 1, 0, 0.5], rate: 2.0}
+        - {type: relax, box: [3, 4, 0, 1, 0, 2], value: 0.0, tau: 0.05}
+        - {type: wall,  box: [1, 2, 0, 1], value: 1.0}
 """
+
+import math
 
 import numpy as np
 import torch
@@ -47,8 +59,8 @@ import torch
 
 class Scalar:
 
-    def __init__(self, cfg, nx, ny, nz, dx, dy, dz_c, dz_f, nu, device, dtype=torch.float64,
-                 solid=None):
+    def __init__(self, cfg, nx, ny, nz, dx, dy, z_c, dz_c, dz_f, nu, device,
+                 dtype=torch.float64, solid=None):
         self.nx, self.ny, self.nz = nx, ny, nz
         self.dx, self.dy = dx, dy
         self.alpha = nu / float(cfg.get('Sc', 1.0))
@@ -73,9 +85,12 @@ class Scalar:
                             device=device, dtype=dtype)
         self._rhs_prev = None       # AB2 history
         self._open = None           # per direction: 1 on the faces between two fluid cells
+        self._fluid = None          # 1 in the fluid cells
         if solid is not None:
             self._open = tuple(m.to(dtype) for m in self._open_faces(~solid))
+            self._fluid = (~solid).to(dtype)
             self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
+        self._read_sources(cfg.get('sources') or [], z_c)
         self.apply_bc()
 
         # dt * buoyancy * (c - reference) at the interior w nodes, mid-step; None if passive
@@ -84,6 +99,31 @@ class Scalar:
         self.force_w = None
         if self.buoyancy != 0.0:
             self.force_w = torch.zeros(nx, ny, nz - 1, device=device, dtype=dtype)
+
+    def _read_sources(self, sources, z_c):
+        """Each source as the index ranges of its cells: (slices, number[, tau])."""
+        centres = ((torch.arange(self.nx, dtype=torch.float64) + 0.5) * self.dx,
+                   (torch.arange(self.ny, dtype=torch.float64) + 0.5) * self.dy,
+                   z_c[1:-1].to(torch.float64).cpu())
+        self._rates, self._relax, self._patches = [], [], []
+        for n, src in enumerate(sources):
+            kind, box = src.get('type'), [float(b) for b in src.get('box', [])]
+            if kind not in ('rate', 'relax', 'wall') or len(box) != (4 if kind == 'wall' else 6):
+                raise ValueError(f"scalar.sources[{n}]: type rate or relax with box [x0, x1, y0, y1, "
+                                 f"z0, z1], or type wall with box [x0, x1, y0, y1]")
+            cells = []
+            for x, lo, hi in zip(centres, box[0::2], box[1::2]):
+                inside = ((x >= lo) & (x < hi)).nonzero().flatten()
+                if len(inside) == 0:
+                    raise ValueError(f"scalar.sources[{n}]: no cell centre inside the box {box}")
+                cells.append(slice(int(inside[0]), int(inside[-1]) + 1))
+            if kind == 'rate':
+                self._rates.append((tuple(cells), float(src['rate'])))
+            elif kind == 'relax':
+                self._relax.append((tuple(cells), float(src['value']), float(src.get('tau', 0.0))))
+            else:       # interior indices of c, which has a ghost layer
+                self._patches.append((tuple(slice(s.start + 1, s.stop + 1) for s in cells),
+                                      float(src['value'])))
 
     @staticmethod
     def _open_faces(fluid):
@@ -109,6 +149,8 @@ class Scalar:
             c[:, :, -1] = 2.0 * val_t - c[:, :, -2]
         else:
             c[:, :, -1] = c[:, :, -2] + val_t * self._dz_ghost[1]
+        for (i, j), value in self._patches:
+            c[i, j, 0] = 2.0 * value - c[i, j, 1]
 
     def rhs(self, u, v, w, nut=None):
         """-div(u c) + div((alpha + nut / Sc_t) grad c) at the cell centres; the ghosts
@@ -129,8 +171,14 @@ class Scalar:
         fz = 0.5 * (c[lo] + c[hi]) * w[I, J, :] - diffusivity(lo, hi) * self._idz_c * (c[hi] - c[lo])
         if self._open is not None:
             fx, fy, fz = (f * m for f, m in zip((fx, fy, fz), self._open))
-        return ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
-                + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
+        rhs = ((fx[:-1] - fx[1:]) * self._idx + (fy[:, :-1] - fy[:, 1:]) * self._idy
+               + (fz[:, :, :-1] - fz[:, :, 1:]) * self._idz_f)
+        for cells, rate in self._rates:
+            if self._fluid is None:
+                rhs[cells] += rate
+            else:
+                rhs[cells].add_(self._fluid[cells], alpha=rate)
+        return rhs
 
     def step(self, u, v, w, dt, nut=None):
         """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity
@@ -144,6 +192,12 @@ class Scalar:
         else:
             inner.add_(rhs, alpha=1.5 * dt).add_(self._rhs_prev, alpha=-0.5 * dt)
         self._rhs_prev = rhs
+        for cells, value, tau in self._relax:       # exact over the step, c -> value
+            q = 1.0 if tau <= 0.0 else -math.expm1(-dt / tau)
+            if self._fluid is None:
+                inner[cells].mul_(1.0 - q).add_(q * value)
+            else:                                   # the solid cells stay at zero
+                inner[cells].mul_(1.0 - q).add_(self._fluid[cells], alpha=q * value)
         self.apply_bc()
         if self.force_w is not None:        # ... plus level n+1: four values per node
             g = dt * self.buoyancy
