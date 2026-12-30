@@ -11,8 +11,15 @@ limit that the explicit z-diffusion puts on the time step.
 Periodic in x and y. At each wall either the value or the gradient dc/dz is
 given, through the ghost cell.
 
-First step of the scalar transport: plain channel and AB2 only (no obstacles,
-canopy or LES yet), and the scalar does not act on the flow.
+With `buoyancy` the scalar acts on the flow (Boussinesq): the vertical momentum
+gets the acceleration buoyancy * (c - reference), as g * beta * (T - T_ref) for a
+temperature. The scalar is advanced before the velocity, so the force can be taken
+at the middle of the step, from c^n and c^{n+1}, with no history. It sits at the
+w nodes as the mean of the two cells, the same mean that the advective flux
+carries: a profile c(z) is then balanced by the pressure exactly and leaves a
+fluid at rest at rest.
+
+So far: plain channel and AB2 only (no obstacles, canopy or LES yet).
 
 Config::
 
@@ -22,6 +29,8 @@ Config::
       initial: 0.0                              # uniform starting value
       bottom: {type: dirichlet, value: 1.0}     # dirichlet (value) | neumann (dc/dz)
       top:    {type: neumann, value: 0.0}       # the default at both walls
+      buoyancy: 0.0                             # acceleration along z per unit of c
+      reference: 0.0                            # the c that feels no buoyancy
 """
 
 import numpy as np
@@ -55,6 +64,13 @@ class Scalar:
                             device=device, dtype=dtype)
         self._rhs_prev = None       # AB2 history
         self.apply_bc()
+
+        # dt * buoyancy * (c - reference) at the interior w nodes, mid-step; None if passive
+        self.buoyancy = float(cfg.get('buoyancy', 0.0))
+        self.reference = float(cfg.get('reference', 0.0))
+        self.force_w = None
+        if self.buoyancy != 0.0:
+            self.force_w = torch.zeros(nx, ny, nz - 1, device=device, dtype=dtype)
 
     def apply_bc(self):
         """Ghost cells: periodic in x and y, value or gradient at the two walls."""
@@ -90,12 +106,17 @@ class Scalar:
         """c^{n+1} = c^n + dt (3/2 R^n - 1/2 R^{n-1}), with R from c^n and the velocity given."""
         rhs = self.rhs(u, v, w)
         inner = self.c[1:-1, 1:-1, 1:-1]
+        if self.force_w is not None:        # the two cells of each w node, at level n
+            torch.add(inner[:, :, :-1], inner[:, :, 1:], out=self.force_w)
         if self._rhs_prev is None:
             inner.add_(rhs, alpha=dt)
         else:
             inner.add_(rhs, alpha=1.5 * dt).add_(self._rhs_prev, alpha=-0.5 * dt)
         self._rhs_prev = rhs
         self.apply_bc()
+        if self.force_w is not None:        # ... plus level n+1: four values per node
+            g = dt * self.buoyancy
+            self.force_w.add_(inner[:, :, :-1]).add_(inner[:, :, 1:]).mul_(0.25 * g).sub_(g * self.reference)
 
     def diffusive_dt(self, safety=0.5):
         """Largest stable dt of the explicit diffusion: AB2 is stable on the negative

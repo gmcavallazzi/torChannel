@@ -406,8 +406,9 @@ The `les:` and `obstacles:` sections, and `flow.pressure_gradient`, are describe
 
 ## Scalar
 
-A passive scalar at the cell centres, carried by the flow and diffused with `nu / Sc`. It
-does not act on the flow.
+A scalar at the cell centres, carried by the flow and diffused with `nu / Sc`. It is passive
+unless `buoyancy` is set: the vertical momentum then gets the acceleration
+`buoyancy * (c - reference)`, which is `g * beta * (T - T_ref)` for a temperature.
 
 ```yaml
 scalar:
@@ -416,11 +417,15 @@ scalar:
   initial: 0.0                              # uniform starting value
   bottom: {type: dirichlet, value: 1.0}     # dirichlet: the value at the wall
   top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
+  buoyancy: 0.0                             # acceleration along z per unit of c (0: passive)
+  reference: 0.0                            # the c that feels no buoyancy
 ```
 
 So far it runs in the plain channel with `time.scheme: AB2`, not with obstacles, LES or the
 canopy. Advection is central and all the diffusion is explicit, so the scalar adds a limit
-to the time step (printed at start-up; an adaptive time step respects it). The field is
+to the time step (printed at start-up; an adaptive time step respects it). With buoyancy,
+keep the time step well below the period of the internal waves, `2 pi / sqrt(buoyancy dc/dz)`:
+nothing checks it. The field is
 stored as `c` in the field files and a restart takes it from there.
 
 ---

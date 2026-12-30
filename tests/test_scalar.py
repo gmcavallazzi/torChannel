@@ -132,6 +132,59 @@ def test_restart_keeps_the_scalar(tmp_path):
     assert torch.equal(flow.scalar.c, saved)
 
 
+# ---- buoyancy
+
+def _box(folder, **scalar):
+    """Fluid at rest in a box with a free-slip lid, uniform grid."""
+    return _config(folder, grid={'nx': 32, 'ny': 4, 'nz': 32},
+                   domain={'Lx': 1.0, 'Ly': 0.125, 'Lz': 1.0, 'stretching_type': 'uniform'},
+                   flow={'Re': 1e4, 'U_bulk': 0.0}, initialization={'type': 'uniform'},
+                   boundary_conditions={'top_wall': {'type': 'neumann'}},
+                   time={'dt': 0.01}, scalar=scalar)
+
+
+def _stratify(flow, perturbation=0.0):
+    """c = z, plus a standing internal-wave mode."""
+    x = (torch.arange(flow.nx + 2) - 0.5) * flow.dx
+    z = flow.z_c
+    mode = torch.cos(2 * math.pi * x).view(-1, 1, 1) * torch.sin(math.pi * z).view(1, 1, -1)
+    flow.scalar.c[:] = z.view(1, 1, -1) + perturbation * mode
+    flow.scalar.apply_bc()
+    return mode[1:-1, :, 1:-1]
+
+
+def test_a_stratified_fluid_at_rest_stays_at_rest(tmp_path):
+    """Hydrostatic balance: the pressure takes the whole buoyancy of c(z), to round-off."""
+    flow = ChannelFlow(_box(tmp_path, buoyancy=50.0, reference=0.3,
+                            bottom={'type': 'dirichlet', 'value': 0.0},
+                            top={'type': 'dirichlet', 'value': 1.0}))
+    _stratify(flow)
+    for _ in range(20):
+        flow.step_imex(0.01)
+    assert max(float(f.abs().max()) for f in (flow.u, flow.v, flow.w)) < 1e-11
+    assert (flow.scalar.c - flow.z_c.view(1, 1, -1))[1:-1, 1:-1, 1:-1].abs().max() < 1e-11
+
+
+def test_internal_wave_has_the_right_period(tmp_path):
+    """A standing wave in a linear stratification, N = 1: omega = N kx / |k|, here with
+    kx = 2 pi and kz = pi. It couples the two ways, the scalar carried by w and w
+    driven by the scalar."""
+    flow = ChannelFlow(_box(tmp_path, buoyancy=1.0, Sc=1.0,
+                            bottom={'type': 'neumann', 'value': 1.0},
+                            top={'type': 'neumann', 'value': 1.0}))
+    mode = _stratify(flow, perturbation=1e-3)
+    base = flow.z_c.view(1, 1, -1)[:, :, 1:-1]
+    dt, crossings, last = 0.01, [], None
+    for n in range(1, 701):
+        flow.step_imex(dt)
+        a = float(((flow.scalar.c[1:-1, 1:-1, 1:-1] - base) * mode).sum())
+        if last is not None and a * last < 0:
+            crossings.append((n - 1 + last / (last - a)) * dt)      # linear in between
+        last = a
+    period = 2 * (crossings[1] - crossings[0])
+    assert period == pytest.approx(2 * math.pi * math.sqrt(5) / 2, rel=0.02)
+
+
 @pytest.mark.parametrize('sections', [
     {'time': {'scheme': 'RK3'}},
     {'les': {'enabled': True, 'model': 'wale'}},

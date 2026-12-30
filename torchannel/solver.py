@@ -407,7 +407,8 @@ class ChannelFlow:
         self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy,
                              self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype)
         limit = self.scalar.diffusive_dt()
-        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, explicit diffusion, dt <= {limit:.3e}",
+        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, explicit diffusion, dt <= {limit:.3e}"
+              + (f", buoyancy {self.scalar.buoyancy:g}" if self.scalar.force_w is not None else ""),
               flush=True)
         if self.dt > limit:
             raise ValueError(f"time.dt = {self.dt:g} exceeds the limit of the scalar's explicit "
@@ -757,6 +758,7 @@ class ChannelFlow:
             'u': self.dtype, 'v': self.dtype, 'w': self.dtype, 'p': self.dtype,
             'dz_f_c': self.dtype, 'dz_c_c': self.dtype,
             'scalar.c': self.dtype, 'scalar._idz_c': self.dtype, 'scalar._idz_f': self.dtype,
+            'scalar.force_w': self.dtype,
             # Metrics, statistics and the canopy stay fp64 whatever the fields do.
             'dz_f': torch.float64, 'dz_c': torch.float64,
             'z_c': torch.float64, 'z_f': torch.float64,
@@ -967,6 +969,7 @@ class ChannelFlow:
             # A fixed force goes in whole, as part of the increment: at steady state
             # (I - dt nu/2 D2) u = (I + dt nu/2 D2) u + dt f  <=>  -nu D2 u = f exactly
             incr[0][1:self.nx + 1, 1:self.ny + 1, 1:self.nz + 1] += self.pressure_gradient * dt
+        self._add_buoyancy(incr[2])
         for q, kind, a in zip((self.u, self.v, self.w), 'uvw', incr):
             diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
                        self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
@@ -992,10 +995,16 @@ class ChannelFlow:
                                            store_n=store_n, add_f=force):
             return False
         self.rhs_prev = out if store_n else None
+        self._add_buoyancy(inc[2])
         for q, kind, a in zip((self.u, self.v, self.w), 'uvw', inc):
             diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
                        self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
         return True
+
+    def _add_buoyancy(self, incr_w):
+        """The scalar's mid-step buoyancy into the increment of w, like a fixed force."""
+        if self.scalar is not None and self.scalar.force_w is not None:
+            incr_w[1:self.nx + 1, 1:self.ny + 1, 1:self.nz] += self.scalar.force_w
 
     def _coef(self, slot, values):
         """The weights as a device tensor of the compute dtype, one per call site,
