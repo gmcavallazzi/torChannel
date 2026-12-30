@@ -59,6 +59,7 @@ def _prepare(args):
 
 def _launch(gpus, config):
     """One process per GPU, each with a slab of the domain (torchannel.parallel)."""
+    import signal
     import socket
     import subprocess
 
@@ -71,6 +72,11 @@ def _launch(gpus, config):
                                   env=dict(env, TORCHANNEL_RANK=str(rank), CUDA_VISIBLE_DEVICES=gpu))
                  for rank, gpu in enumerate(gpus)]
     codes = [None] * len(processes)
+
+    def stop(*_):                                   # a kill of the launcher takes them along
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, stop)
     try:
         while None in codes:
             for n, process in enumerate(processes):
