@@ -48,7 +48,7 @@ def test_the_drag_slows_a_uniform_wind_as_it_says():
     assert torch.allclose(u[2, 3:5, 4:7], torch.tensor(side)) and torch.allclose(u[4, 3:5, 4:7], torch.tensor(side))
     assert int((u != 1.0).sum()) == 3 * 2 * 3 and not v.any() and not w.any()
     taken = (2 * (1 - side) + (1 - inside)) * 2 * 3 * 0.5 * 0.5 * 0.1 / dt
-    assert veg.diagnostics()["veg_drag"] == pytest.approx(taken)
+    assert veg.diagnostics()["veg_drag"] == pytest.approx(taken / (LX * LY))       # per unit plan area, like the form drag
 
 
 def test_the_speed_at_a_node_counts_the_other_components():

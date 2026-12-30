@@ -606,8 +606,8 @@ With `obstacles.sun` the crowns cast shadows on the ground and the walls behind 
 selected by `labels` (see Surfaces).
 
 `timeseries.npz` gets `veg_drag`, the streamwise momentum the leaves take per unit time
-(compare with `form_drag`, `fric_drag`), and `<scalar>_leaves`, what they take from each
-scalar per unit time. AB2 only; with or without obstacles, LES and several GPUs. No
+and plan area of the domain (a stress, like `form_drag` and `fric_drag`), and
+`<scalar>_leaves`, the total of what they take from each scalar per unit time. AB2 only; with or without obstacles, LES and several GPUs. No
 statistics of its own yet, no heat balance of the leaf (its temperature is given), no
 turbulence produced or broken up by the leaves in the subgrid model.
 

@@ -37,8 +37,9 @@ nothing here is as large as a field. On several processes the lists are the
 slab's, and the node values use the ghosts the velocity already has.
 
 `drag_x` is what the leaves take from the streamwise momentum per unit time, and
-each scalar's `leaves` what they take from it: columns `veg_drag` and
-`<scalar>_leaves` of timeseries.npz.
+each scalar's `leaves` what they take from it per unit time. In timeseries.npz:
+`veg_drag`, the first per unit plan area of the domain like `form_drag` and
+`fric_drag`, and `<scalar>_leaves`, the total.
 """
 import numpy as np
 import torch
@@ -53,6 +54,7 @@ class Vegetation:
         self.shade = bool(cfg.get('shade', True))
         self.device, self.dtype, self.slabs = device, dtype, slabs
         self.dx, self.dy = Lx / nx, Ly / ny
+        self.plan_area = Lx * Ly
         z = z_c[1:-1].to(torch.float64).cpu()
         self._dz = dz_f.to(torch.float64).cpu()
         a = torch.zeros(nx, ny, nz, dtype=torch.float64)
@@ -159,7 +161,7 @@ class Vegetation:
     def diagnostics(self):
         alone = self.slabs is None or self.slabs.size == 1
         total = self.drag_x if alone else self.slabs.total(self.drag_x.reshape(1).clone())[0]
-        return {'veg_drag': float(total)}
+        return {'veg_drag': float(total) / self.plan_area}       # a stress, like form_drag
 
     def describe(self):
         return (f"Vegetation: {self.n_cells} cells with leaves, leaf area {self.leaf_area:.4g}, "
