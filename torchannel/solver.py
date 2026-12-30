@@ -365,8 +365,9 @@ class ChannelFlow:
         plot_grid(self.z_f, self.z_c, self.results_folder)
 
     def _build_models(self, config):
-        """The optional parts: obstacles, LES closure, canopy. None when disabled."""
-        self.obstacles = self.sgs = self.canopy = self.canopy_drag = None
+        """The optional parts: obstacles, LES closure, canopy, scalar. None when disabled."""
+        self.obstacles = self.sgs = self.canopy = self.canopy_drag = self.scalar = None
+        self._nut_is_current = False    # nu_t already that of this step's velocity
         on = {k: config.get(k, {}).get('enabled', False) for k in ('obstacles', 'les', 'canopy')}
         if on['obstacles'] and on['canopy']:
             raise ValueError("obstacles and canopy cannot both be enabled")
@@ -385,6 +386,8 @@ class ChannelFlow:
                                     self.top_wall_bc_type, self.obstacles)
         if on['canopy']:
             self._build_canopy(config['canopy'], config['domain'].get('z_transition', None))
+        if config.get('scalar', {}).get('enabled', False):
+            self._build_scalar(config['scalar'], on['canopy'])
 
         # Outer length scale: Re_tau = u_tau delta / nu.
         if self.canopy is not None:
@@ -395,6 +398,29 @@ class ChannelFlow:
             self.delta = self.Lz                    # open channel: one wall
         else:
             self.delta = self.Lz / 2.0
+
+    def _build_scalar(self, cfg, canopy):
+        """The scalar: so far with AB2 only, with or without obstacles and LES."""
+        if canopy or self.time_scheme != 'AB2':
+            raise ValueError("scalar needs time.scheme: AB2 and cannot yet be combined with "
+                             "the canopy")
+        from torchannel.scalar import Scalar
+        solid = None if self.obstacles is None else self.obstacles.solid
+        self.scalar = Scalar(cfg, self.nx, self.ny, self.nz, self.dx, self.dy, self.z_c,
+                             self.dz_c, self.dz_f, self.nu, self.device, dtype=self.dtype,
+                             solid=solid)
+        limit = self.scalar.diffusive_dt()
+        print(f"Scalar: Sc = {self.nu / self.scalar.alpha:g}, {self.scalar.scheme} advection, "
+              f"explicit diffusion, dt <= {limit:.3e}"
+              + (f", buoyancy {self.scalar.buoyancy:g}" if self.scalar.force_w is not None else ""),
+              flush=True)
+        if self.dt > limit:
+            raise ValueError(f"time.dt = {self.dt:g} exceeds the limit of the scalar's explicit "
+                             f"diffusion, {limit:.3e}")
+        bound = {'limited': 0.5, 'upwind': 1.0}.get(self.scalar.scheme)
+        if bound is not None and self.cfl_target > bound:
+            print(f"WARNING: scalar.scheme '{self.scalar.scheme}' keeps the scalar within its "
+                  f"bounds for time.CFL_target <= {bound}, not {self.cfl_target}", flush=True)
 
     def _build_canopy(self, cfg, z_transition):
         """Rigid canopy, RKPM direct-forcing IBM."""
@@ -424,6 +450,8 @@ class ChannelFlow:
         if restart:
             self.u, self.v, self.w, self.p, self.initial_step, self.time = initialize_flow_from_file(
                 field_file, device=self.device, reset_time=init.get('reset_time', False))
+            if self.scalar is not None and not self.scalar.load(field_file):
+                print("  no scalar in the field file: starting it from scalar.initial", flush=True)
         elif init['type'] == 'interpolate':
             if field_file is None:
                 raise ValueError("initialization.type 'interpolate' requires initialization.field_file")
@@ -540,6 +568,8 @@ class ChannelFlow:
             self.turbulence_stats.load_state(state)
             if self.sgs is not None:
                 self.sgs.load(os.path.join(os.path.dirname(state), 'sgs_stats.npz'))
+            if self.scalar is not None:
+                self.scalar.load_stats(os.path.join(os.path.dirname(state), 'scalar_stats.npz'))
 
     def _start_from_divergence_free(self, config, restart):
         """Cast the fields to the compute dtype and project them."""
@@ -737,6 +767,8 @@ class ChannelFlow:
         expected = {
             'u': self.dtype, 'v': self.dtype, 'w': self.dtype, 'p': self.dtype,
             'dz_f_c': self.dtype, 'dz_c_c': self.dtype,
+            'scalar.c': self.dtype, 'scalar._idz_c': self.dtype, 'scalar._idz_f': self.dtype,
+            'scalar.force_w': self.dtype,
             # Metrics, statistics and the canopy stay fp64 whatever the fields do.
             'dz_f': torch.float64, 'dz_c': torch.float64,
             'z_c': torch.float64, 'z_f': torch.float64,
@@ -745,7 +777,9 @@ class ChannelFlow:
             expected['sgs.nu_t'] = self.dtype
         bad = []
         for name, want in expected.items():
-            t = self.sgs.nu_t if name == 'sgs.nu_t' else getattr(self, name, None)
+            t = self
+            for part in name.split('.'):
+                t = getattr(t, part, None)
             if t is not None and torch.is_tensor(t) and t.dtype != want:
                 bad.append(f"{name}: {t.dtype} (expected {want})")
         if bad:
@@ -793,6 +827,9 @@ class ChannelFlow:
         # clamp: dt_min is a preference, stability is not.
         if self.sgs is not None:
             dt_new = min(dt_new, self.sgs.diffusive_dt())
+        if self.scalar is not None:
+            dt_new = min(dt_new, self.scalar.diffusive_dt(
+                None if self.sgs is None else self.sgs.nu_t))
 
         return dt_new
 
@@ -862,6 +899,7 @@ class ChannelFlow:
         dt_t = self._dt_t.fill_(dt)
         if self.obstacles is not None:
             return self._step_imex_obstacles(dt, dt_t)
+        self._step_scalar(dt)
         first = self.rhs_prev is None
         self._crank_nicolson_update(dt, dt_t, dt if first else 1.5 * dt, 0.0 if first else -0.5 * dt,
                                     slot='ab2_first' if first else 'ab2')
@@ -931,7 +969,8 @@ class ChannelFlow:
             return
         rhs = self._explicit_rhs(z_diffusion=False)
         if self.sgs is not None:
-            self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
+            self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
+            self._nut_is_current = False
         incr = self._increment(rhs, a_now, a_prev)
         self.rhs_prev = rhs
         if self.incremental_pressure:
@@ -941,6 +980,7 @@ class ChannelFlow:
             # A fixed force goes in whole, as part of the increment: at steady state
             # (I - dt nu/2 D2) u = (I + dt nu/2 D2) u + dt f  <=>  -nu D2 u = f exactly
             incr[0][1:self.nx + 1, 1:self.ny + 1, 1:self.nz + 1] += self.pressure_gradient * dt
+        self._add_buoyancy(incr[2])
         for q, kind, a in zip((self.u, self.v, self.w), 'uvw', incr):
             diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
                        self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
@@ -966,10 +1006,28 @@ class ChannelFlow:
                                            store_n=store_n, add_f=force):
             return False
         self.rhs_prev = out if store_n else None
+        self._add_buoyancy(inc[2])
         for q, kind, a in zip((self.u, self.v, self.w), 'uvw', inc):
             diffuse_z_(q, kind, dt_t, self.nu, self.nx, self.ny, self.nz,
                        self.dz_c_c, self.dz_f_c, self.top_wall_bc_type, add=a)
         return True
+
+    def _step_scalar(self, dt):
+        """Advance the scalar with u^n, before the velocity is, and with the nu_t of
+        u^n: the momentum step that follows then takes that nu_t as it is."""
+        if self.scalar is None:
+            return
+        nut = None
+        if self.sgs is not None:
+            self.sgs.update(self.u, self.v, self.w)
+            self._nut_is_current = True
+            nut = self.sgs.nu_t
+        self.scalar.step(self.u, self.v, self.w, dt, nut)
+
+    def _add_buoyancy(self, incr_w):
+        """The scalar's mid-step buoyancy into the increment of w, like a fixed force."""
+        if self.scalar is not None and self.scalar.force_w is not None:
+            incr_w[1:self.nx + 1, 1:self.ny + 1, 1:self.nz] += self.scalar.force_w
 
     def _coef(self, slot, values):
         """The weights as a device tensor of the compute dtype, one per call site,
@@ -1009,8 +1067,10 @@ class ChannelFlow:
         """The AB2 step with obstacles. Their masked Crank-Nicolson solve takes the
         explicit half at level n itself (lap_n), so the explicit update goes into u."""
         self.apply_bc_uvw()
+        self._step_scalar(dt)
         lap_n = self.obstacles.explicit_diffusion(self.u, self.v, self.w)
         self._advance_explicit(dt)
+        self._add_buoyancy(self.w)
         if self.incremental_pressure:
             self._subtract_gradient(self.p, dt_t)
         f_lag = self._apply_lagged_force(dt)
@@ -1062,7 +1122,8 @@ class ChannelFlow:
         """
         rhs = self._explicit_rhs(z_diffusion=False)
         if self.sgs is not None:
-            self.sgs.add_rhs(self.u, self.v, self.w, *rhs)
+            self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
+            self._nut_is_current = False
         if self.rhs_prev is None:
             for q, h in zip((self.u, self.v, self.w), rhs):
                 q.add_(h, alpha=dt)
@@ -1273,13 +1334,16 @@ class ChannelFlow:
                 self.u, self.v, self.w, self._u_tau(), fx_profile=fx_profile)
         if self.sgs is not None:
             self.sgs.accumulate()
+        if self.scalar is not None:
+            self.scalar.accumulate(self.u, self.v, self.w)
 
     # ------------------------------------------------------------------- output
 
     def _save_fields(self, name):
         save_flow_fields(self.u, self.v, self.w, self.p, self.z_c, self.z_f,
                          self.Lx, self.Ly, self.current_step, self.time,
-                         float(self._u_tau()), float(self.forcing), self.results_folder, name)
+                         float(self._u_tau()), float(self.forcing), self.results_folder, name,
+                         extra=None if self.scalar is None else {'c': self.scalar.c})
 
     def _save_checkpoint(self, series):
         """Time series, rolling field checkpoint and the matching statistics state."""
@@ -1296,7 +1360,7 @@ class ChannelFlow:
         Field and statistics are rotated together so each pair is consistent, and
         a job killed while writing still leaves a complete checkpoint behind.
         """
-        names = ['fields.npz', 'sgs_stats.npz']
+        names = ['fields.npz', 'sgs_stats.npz', 'scalar_stats.npz']
         if self.turbulence_stats is not None:
             names.append(os.path.basename(self.stats_state_path))
         for name in names:
@@ -1308,8 +1372,12 @@ class ChannelFlow:
                 os.remove(prev)         # would belong to an older field
 
     def _save_sgs_stats(self):
+        """The statistics that the subgrid model and the scalar keep themselves."""
         if self.sgs is not None:
             self.sgs.save(os.path.join(self.results_folder, 'sgs_stats.npz'), self.z_c, self.z_f)
+        if self.scalar is not None:
+            self.scalar.save_stats(os.path.join(self.results_folder, 'scalar_stats.npz'),
+                                   self.z_c, self.z_f)
 
     def _save_final(self, series):
         """Checkpoint at the last step, final statistics and final field."""

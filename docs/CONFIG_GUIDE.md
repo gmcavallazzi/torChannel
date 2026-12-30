@@ -404,6 +404,68 @@ The `les:` and `obstacles:` sections, and `flow.pressure_gradient`, are describe
 
 ---
 
+## Scalar
+
+A scalar at the cell centres, carried by the flow and diffused with `nu / Sc`. It is passive
+unless `buoyancy` is set: the vertical momentum then gets the acceleration
+`buoyancy * (c - reference)`, which is `g * beta * (T - T_ref)` for a temperature.
+
+```yaml
+scalar:
+  enabled: true
+  Sc: 1.0                                   # nu / diffusivity (Schmidt or Prandtl number)
+  Sc_t: 0.9                                 # nu_t / eddy diffusivity, with LES
+  scheme: central                           # advection: central | limited | upwind
+  initial: 0.0                              # uniform starting value
+  bottom: {type: dirichlet, value: 1.0}     # dirichlet: the value at the wall
+  top:    {type: neumann, value: 0.0}       # neumann: dc/dz at the wall (the default, 0)
+  buoyancy: 0.0                             # acceleration along z per unit of c (0: passive)
+  reference: 0.0                            # the c that feels no buoyancy
+  sources:                                  # on the cells whose centres are in the box
+    - {type: rate,  box: [x0, x1, y0, y1, z0, z1], rate: 2.0}                # added to dc/dt
+    - {type: relax, box: [x0, x1, y0, y1, z0, z1], value: 0.0, tau: 0.05}    # c -> value over tau
+    - {type: wall,  box: [x0, x1, y0, y1], value: 1.0}                       # bottom wall held at value
+```
+
+Advection schemes:
+
+| `scheme` | Order | Stays within the bounds of the data | Scalar evaluations per step |
+|---|---|---|---|
+| `central` | 2 | no: grid-scale oscillations where gradients are not resolved, e.g. next to a source | 1 |
+| `limited` | 2 where smooth, 1 at extrema | yes, for `time.CFL_target` up to 0.5 | 2 |
+| `upwind` | 1: adds a diffusivity `|u| d / 2` along each direction | yes, for `time.CFL_target` up to 1 | 1 |
+
+On the GPU the scalar's step is one fused kernel per evaluation. On the 256^3 urban cubes
+LES case (RTX 3080) a scalar step takes 1.6 ms (`central`), 1.2 ms (`upwind`) and 3.6 ms
+(`limited`) of a 75 ms step in mixed precision, and 5.6, 4.4 and 23.5 ms of a 145 ms step in
+float64.
+
+On a top hat carried a quarter of a box at a Courant number of 0.4 the central scheme
+overshoots by 0.31 on both sides, the limited one stays in [0, 1] and loses 0.001 of the
+peak, upwind stays in [0, 1] and loses 0.07. On a sine wave the limited scheme has 1.2
+times the error of the central one and upwind 27 times (64 cells per wavelength). With
+obstacles the bounds hold up to the velocity that the projection leaves on solid nodes.
+
+When the flow statistics are sampled (`statistics.n_stats`), so are the scalar's, into
+`scalar_stats.npz`: the mean `C` and mean square `CC` (3-D fields with obstacles, profiles
+otherwise) and the plane means of the advective fluxes `uc`, `vc` (at the cell heights) and
+`wc` (at the z-faces). The fluxes are totals: subtract the product of the means for the
+turbulent part. A statistics restart takes the file from the folder of the state file.
+
+A `relax` source with `tau: 0` (the default) holds the value. With a value of 0 over a slab
+across the flow it removes the scalar before it re-enters through the periodic side. A
+`wall` source overrides `bottom` over its rectangle: a ground-level area source.
+
+So far it runs with `time.scheme: AB2`, with or without obstacles and LES, not with the
+canopy. With LES the diffusivity gains `nu_t / Sc_t`. Nothing crosses the surface of an obstacle (zero gradient there) and the
+scalar is zero inside. All the diffusion is explicit, so the scalar adds a limit
+to the time step (printed at start-up; an adaptive time step respects it). With buoyancy,
+keep the time step well below the period of the internal waves, `2 pi / sqrt(buoyancy dc/dz)`:
+nothing checks it. The field is
+stored as `c` in the field files and a restart takes it from there.
+
+---
+
 ## Compute Device
 
 Selects CPU or GPU, and the working precision.

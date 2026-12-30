@@ -110,25 +110,34 @@ def test_triton_thomas_strided_output_and_in_place():
 @pytest.mark.gpu
 @CUDA
 @pytest.mark.parametrize("top", ["neumann", "dirichlet"])
-def test_obstacle_implicit_diffusion_thomas_matches_pcr(top):
-    """The cached-factor GPU path agrees with the masked PCR solve, factors reused."""
-    n = (16, 16, 24)
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-11), (torch.float32, 2e-4)])
+@pytest.mark.parametrize("n", [(16, 16, 24), (12, 20, 37), (4, 8, 70)])   # partial tiles and warps
+def test_obstacle_implicit_diffusion_thomas_matches_pcr(top, dtype, tol, n):
+    """The cached-factor GPU path agrees with the masked PCR solve, factors reused;
+    it leaves zero on the solid nodes and does not touch the ghosts."""
     z_f, z_c, dz_f, dz_c = (t.cuda() for t in generate_grid(1.6, n[2], 4.0, stretching_type="bottom"))
     ob = Obstacles({"type": "cubes", "h": 1.0, "n_x": 2, "n_y": 2},
-                   *n, 4.0, 4.0, 4.0, z_f, z_c, dz_c, dz_f, top)
+                   *n, 4.0, 4.0, 4.0, z_f, z_c, dz_c, dz_f, top, dtype=dtype)
     torch.manual_seed(1)
     nx, ny, nz = n
-    u, v, w = (torch.randn(nx + 1, ny + 2, nz + 2, device="cuda"),
-               torch.randn(nx + 2, ny + 1, nz + 2, device="cuda"),
-               torch.randn(nx + 2, ny + 2, nz + 1, device="cuda"))
+    u, v, w = (torch.randn(nx + 1, ny + 2, nz + 2, device="cuda", dtype=dtype),
+               torch.randn(nx + 2, ny + 1, nz + 2, device="cuda", dtype=dtype),
+               torch.randn(nx + 2, ny + 2, nz + 1, device="cuda", dtype=dtype))
     for dt in (0.02, 0.02, 0.05):                       # reuse, then refactor
         lap = ob.explicit_diffusion(u, v, w)
-        a = 0.5 * torch.tensor(dt, device="cuda") * 0.7
+        a = 0.5 * torch.tensor(dt, device="cuda", dtype=dtype) * 0.7
         ref = [masked_implicit_solve(f + a * l, *ob._cn[k], a)
                for f, l, k in zip(ob._interior(u, v, w), lap, "uvw")]
-        ob.implicit_diffusion(u, v, w, lap, torch.tensor(dt, device="cuda"), 0.7, dt_value=dt)
-        for f, r in zip(ob._interior(u, v, w), ref):
-            assert torch.allclose(f, r, atol=1e-11), float((f - r).abs().max())
+        before = [f.clone() for f in (u, v, w)]
+        ob.implicit_diffusion(u, v, w, lap, torch.tensor(dt, device="cuda", dtype=dtype), 0.7,
+                              dt_value=dt)
+        solids = (ob.solid_u, ob.solid_v, ob.solid_w)
+        for f, r, solid in zip(ob._interior(u, v, w), ref, solids):
+            assert torch.allclose(f, r, atol=tol), float((f - r).abs().max())
+            assert float(f[solid].abs().max()) == 0.0
+        for f, b, new, old in zip((u, v, w), before, ob._interior(u, v, w), ob._interior(*before)):
+            old.copy_(new)                              # then all but the interior must agree
+            assert torch.equal(f, b)
         assert ob._factor_key == (dt, 0.7)
 
 

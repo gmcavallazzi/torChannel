@@ -129,7 +129,9 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 
 **Not supported.** Backpropagation *through* the solver (in-place ops, CUDA-graph
 capture and preallocated buffers all fight autograd — the control environment is
-for gradient-free methods). No scalar transport, temperature or buoyancy. No
+for gradient-free methods). Scalar transport is at its first steps: a scalar with or
+without buoyancy, in the plain channel or around obstacles, DNS or LES
+([`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md#scalar)). No
 wall model — LES is wall-resolved, so the near-wall resolution burden is yours. No inflow/outflow or
 streamwise development.
 No flexible or moving immersed bodies. **Single GPU only** — there is no MPI or domain

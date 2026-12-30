@@ -40,7 +40,7 @@ import os
 import numpy as np
 import torch
 
-from torchannel.tridiag import pcr_solve, thomas_factor, thomas_solve, use_thomas
+from torchannel.tridiag import pcr_solve, sweep_, thomas_factor, use_thomas
 
 
 def masked_z_laplacian(f, fluid, lower, upper, diag):
@@ -72,16 +72,10 @@ def masked_matrix(fluid, lower, upper, diag, alpha):
     return -alpha * lower * fluid, 1.0 + alpha * diag * fluid, -alpha * upper * fluid
 
 
-def masked_rhs(f, lap, fluid, alpha):
-    """Crank-Nicolson right-hand side, zero on solid nodes."""
-    return (f + alpha * lap) * fluid
-
-
 if os.environ.get("TORCHANNEL_COMPILE", "0") == "1":
     masked_z_laplacian = torch.compile(masked_z_laplacian)
     masked_implicit_solve = torch.compile(masked_implicit_solve)
     masked_matrix = torch.compile(masked_matrix)
-    masked_rhs = torch.compile(masked_rhs)
 
 
 class Obstacles:
@@ -305,7 +299,8 @@ class Obstacles:
         On a GPU the Thomas factors of the three matrices are kept while dt does
         not change; pass dt_value, a plain float, to let them be reused (dt itself
         may be a device tensor, and comparing it would stall the CPU). Without
-        dt_value they are rebuilt on every call."""
+        dt_value they are rebuilt on every call. The solve is the in-place sweep
+        of the plain channel (tridiag.sweep_), which reads the columns in tiles."""
         a = 0.5 * dt * nu
         fields = self._interior(u, v, w)
         if not use_thomas(fields[0]):
@@ -314,11 +309,33 @@ class Obstacles:
             return
         key = None if dt_value is None else (float(dt_value), float(nu))
         if key is None or key != getattr(self, '_factor_key', None):
-            self._factors = {name: thomas_factor(*masked_matrix(*self._cn[name], a))
-                             for name in 'uvw'}
+            self._factors = {name: self._sweep_factors(name, a) for name in 'uvw'}
             self._factor_key = key
-        for f, lap, name in zip(fields, lap_n, 'uvw'):
-            thomas_solve(self._factors[name], masked_rhs(f, lap, self._cn[name][0], a), out=f)
+        nx, ny = self.nx, self.ny
+        for full, f, lap, name in zip((u, v, w), fields, lap_n, 'uvw'):
+            lower, ip, up, identity = self._factors[name]
+            if torch.is_tensor(a):
+                f.addcmul_(lap, a)
+            else:
+                f.add_(lap, alpha=a)
+            # the columns with their two boundary rows, which the identity stencil ignores
+            sweep_(full[1:nx + 1, 1:ny + 1, :f.shape[2] + 2], lower, ip, up, stencil=identity)
+
+    def _sweep_factors(self, name, a):
+        """(1 - aL) with identity rows on the solid nodes, for `tridiag.sweep_`: the
+        lower diagonal shared by all columns, the factors of each column, and the
+        stencil that takes the column as the right-hand side.
+
+        The sweep wants one lower diagonal for all columns, and the masked matrix
+        has none on solid rows. A factor ip = 0 there does the same: the forward
+        sweep leaves 0 on the solid node whatever it is given, so the node above
+        does not see the lower diagonal, and the right-hand side need not be masked."""
+        fluid, lower, upper, diag = self._cn[name]
+        _, up, ip, _ = thomas_factor(*masked_matrix(fluid, lower, upper, diag, a))
+        lower = (-a * lower).reshape(-1).contiguous()
+        zero = torch.zeros_like(lower)
+        return (lower, (ip.view(fluid.shape) * fluid).contiguous(), up.view(fluid.shape),
+                (zero, torch.ones_like(lower), zero))
 
     def add_uniform(self, u, du):
         """Shift u by du on FLUID nodes only (body force)."""
