@@ -32,6 +32,11 @@ holds it there: a held concentration, or a zone that removes the scalar before i
 comes back through a periodic side). `wall` holds the bottom wall at a value over
 the rectangle [x0, x1, y0, y1], whatever `bottom` says elsewhere.
 
+Statistics (`accumulate`, when the flow's are sampled): the mean and the mean square
+of c, as 3-D fields with obstacles and as profiles otherwise, and the plane means
+of the three advective fluxes, formed at the faces as the transport does. They are
+totals: the part carried by the mean flow is still in them.
+
 So far: AB2 only, with or without obstacles and LES (no canopy yet).
 
 Config::
@@ -92,6 +97,13 @@ class Scalar:
             self.c[1:-1, 1:-1, 1:-1].masked_fill_(solid, 0.0)
         self._read_sources(cfg.get('sources') or [], z_c)
         self.apply_bc()
+
+        acc = dict(dtype=torch.float64, device=device)
+        field = (nz,) if solid is None else (nx, ny, nz)
+        self.n_samples = 0
+        self.sums = {'C': torch.zeros(field, **acc), 'CC': torch.zeros(field, **acc),
+                     'uc': torch.zeros(nz, **acc), 'vc': torch.zeros(nz, **acc),
+                     'wc': torch.zeros(nz + 1, **acc)}
 
         # dt * buoyancy * (c - reference) at the interior w nodes, mid-step; None if passive
         self.buoyancy = float(cfg.get('buoyancy', 0.0))
@@ -214,6 +226,43 @@ class Scalar:
     def total(self):
         """Volume integral of c."""
         return float((self.c[1:-1, 1:-1, 1:-1].to(torch.float64) * self._vol).sum())
+
+    # -- statistics ---------------------------------------------------------
+
+    def accumulate(self, u, v, w):
+        nx, ny, nz = self.nx, self.ny, self.nz
+        c, s = self.c, self.sums
+        I, J, K = slice(1, nx + 1), slice(1, ny + 1), slice(1, nz + 1)
+        pm = lambda f: f.mean(dim=(0, 1)).to(torch.float64)
+        inner = c[I, J, K]
+        whole = (lambda f: f) if self._fluid is not None else pm
+        s['C'] += whole(inner)
+        s['CC'] += whole(inner * inner)
+        fx = 0.5 * (inner + c[2:, J, K]) * u[I, J, K]           # each face once
+        fy = 0.5 * (inner + c[I, 2:, K]) * v[I, J, K]
+        fz = 0.5 * (c[I, J, :-1] + c[I, J, 1:]) * w[I, J, :]
+        if self._open is not None:
+            ox, oy, oz = self._open
+            fx, fy, fz = fx * ox[1:], fy * oy[:, 1:], fz * oz
+        s['uc'] += pm(fx)
+        s['vc'] += pm(fy)
+        s['wc'] += pm(fz)
+        self.n_samples += 1
+
+    def save_stats(self, path, z_c, z_f):
+        """Means over the samples so far; with n_samples they restore the sums."""
+        n = max(self.n_samples, 1)
+        np.savez(path, n_samples=self.n_samples, z_c=z_c[1:-1].cpu().numpy(),
+                 z_f=z_f.cpu().numpy(), **{k: (t / n).cpu().numpy() for k, t in self.sums.items()})
+
+    def load_stats(self, path):
+        with np.load(path) as d:
+            n = int(d['n_samples'])
+            for k, t in self.sums.items():
+                if d[k].shape != tuple(t.shape):
+                    raise ValueError(f"{path}: {k} has shape {d[k].shape}, expected {tuple(t.shape)}")
+                t.copy_(torch.as_tensor(d[k] * n, device=t.device))
+            self.n_samples = n
 
     def load(self, path):
         """Take c from a saved field file; False if the file has none."""

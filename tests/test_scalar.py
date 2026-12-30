@@ -242,13 +242,16 @@ def test_internal_wave_has_the_right_period(tmp_path):
 CUBE = {'enabled': True, 'type': 'boxes', 'boxes': [[0.25, 0.75, 0.25, 0.75, 0.0, 0.5]]}
 
 
-def _city(folder, **scalar):
+def _city(folder, sections=None, **scalar):
     """One cube on the floor of a unit box with a free-slip lid."""
-    return _config(folder, grid={'nx': 16, 'ny': 16, 'nz': 16},
-                   domain={'Lx': 1.0, 'Ly': 1.0, 'Lz': 1.0, 'stretching_type': 'uniform'},
-                   flow={'Re': 100.0, 'U_bulk': 0.5}, initialization={'type': 'parabolic'},
-                   boundary_conditions={'top_wall': {'type': 'neumann'}},
-                   time={'dt': 2e-3}, obstacles=CUBE, scalar=scalar)
+    cfg = dict(grid={'nx': 16, 'ny': 16, 'nz': 16},
+               domain={'Lx': 1.0, 'Ly': 1.0, 'Lz': 1.0, 'stretching_type': 'uniform'},
+               flow={'Re': 100.0, 'U_bulk': 0.5}, initialization={'type': 'parabolic'},
+               boundary_conditions={'top_wall': {'type': 'neumann'}},
+               time={'dt': 2e-3}, obstacles=dict(CUBE), scalar=scalar)
+    for name, values in (sections or {}).items():
+        cfg.setdefault(name, {}).update(values)
+    return _config(folder, **cfg)
 
 
 def test_obstacles_keep_the_scalar_out_and_conserve_it(tmp_path):
@@ -335,6 +338,36 @@ def test_les_computes_nu_t_once_per_step_and_the_flow_is_unchanged(tmp_path, mon
     assert len(calls) == 5
     assert torch.equal(a.u, b.u) and torch.equal(a.w, b.w)
     assert float(b.sgs.nu_t.max()) > 0.0 and float(b.scalar.c[1:-1, 1:-1, 1:-1].max()) > 0.0
+
+
+# ---- statistics
+
+STATS = {'n_stats': 1, 't_stats': 0.0}
+
+
+def test_statistics_of_a_uniform_scalar(tmp_path):
+    """c = 1: the mean is 1, the flux along x is the velocity and none crosses a plane."""
+    flow = ChannelFlow(_config(tmp_path, scalar={'initial': 1.0}, statistics=STATS))
+    flow.run_simulation()
+    with np.load(tmp_path / 'scalar_stats.npz') as d:
+        assert int(d['n_samples']) == 6 and d['C'].shape == (16,)
+        assert np.allclose(d['C'], 1.0, atol=1e-11) and np.allclose(d['CC'], 1.0, atol=1e-11)
+        assert float((d['uc'] * flow.dz_f.numpy()).sum() / flow.Lz) == pytest.approx(flow.U_bulk, rel=1e-10)
+        assert np.abs(d['wc']).max() < 1e-12
+
+
+def test_statistics_with_obstacles_restart(tmp_path):
+    wall = {'bottom': {'type': 'dirichlet', 'value': 1.0}}
+    first = ChannelFlow(_city(tmp_path / 'a', {'statistics': STATS}, **wall))
+    first.run_simulation()
+    with np.load(tmp_path / 'a' / 'scalar_stats.npz') as d:
+        assert d['C'].shape == (16, 16, 16) and d['wc'].shape == (17,)
+        assert d['C'][first.obstacles.solid.numpy()].max() == 0.0 and d['C'].max() > 0.0
+    again = ChannelFlow(_city(tmp_path / 'b', {
+        'statistics': {**STATS, 'restart_state_file': str(tmp_path / 'a' / 'turbulence_stats_state.npz')},
+        'initialization': {'field_file': str(tmp_path / 'a' / 'fields.npz')}}, **wall))
+    assert again.scalar.n_samples == 6
+    assert torch.allclose(again.scalar.sums['C'], first.scalar.sums['C'], rtol=1e-14, atol=0)
 
 
 @pytest.mark.parametrize('sections', [

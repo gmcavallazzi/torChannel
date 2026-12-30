@@ -563,6 +563,8 @@ class ChannelFlow:
             self.turbulence_stats.load_state(state)
             if self.sgs is not None:
                 self.sgs.load(os.path.join(os.path.dirname(state), 'sgs_stats.npz'))
+            if self.scalar is not None:
+                self.scalar.load_stats(os.path.join(os.path.dirname(state), 'scalar_stats.npz'))
 
     def _start_from_divergence_free(self, config, restart):
         """Cast the fields to the compute dtype and project them."""
@@ -1327,6 +1329,8 @@ class ChannelFlow:
                 self.u, self.v, self.w, self._u_tau(), fx_profile=fx_profile)
         if self.sgs is not None:
             self.sgs.accumulate()
+        if self.scalar is not None:
+            self.scalar.accumulate(self.u, self.v, self.w)
 
     # ------------------------------------------------------------------- output
 
@@ -1351,7 +1355,7 @@ class ChannelFlow:
         Field and statistics are rotated together so each pair is consistent, and
         a job killed while writing still leaves a complete checkpoint behind.
         """
-        names = ['fields.npz', 'sgs_stats.npz']
+        names = ['fields.npz', 'sgs_stats.npz', 'scalar_stats.npz']
         if self.turbulence_stats is not None:
             names.append(os.path.basename(self.stats_state_path))
         for name in names:
@@ -1363,8 +1367,12 @@ class ChannelFlow:
                 os.remove(prev)         # would belong to an older field
 
     def _save_sgs_stats(self):
+        """The statistics that the subgrid model and the scalar keep themselves."""
         if self.sgs is not None:
             self.sgs.save(os.path.join(self.results_folder, 'sgs_stats.npz'), self.z_c, self.z_f)
+        if self.scalar is not None:
+            self.scalar.save_stats(os.path.join(self.results_folder, 'scalar_stats.npz'),
+                                   self.z_c, self.z_f)
 
     def _save_final(self, series):
         """Checkpoint at the last step, final statistics and final field."""

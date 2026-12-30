@@ -426,6 +426,12 @@ scalar:
     - {type: wall,  box: [x0, x1, y0, y1], value: 1.0}                       # bottom wall held at value
 ```
 
+When the flow statistics are sampled (`statistics.n_stats`), so are the scalar's, into
+`scalar_stats.npz`: the mean `C` and mean square `CC` (3-D fields with obstacles, profiles
+otherwise) and the plane means of the advective fluxes `uc`, `vc` (at the cell heights) and
+`wc` (at the z-faces). The fluxes are totals: subtract the product of the means for the
+turbulent part. A statistics restart takes the file from the folder of the state file.
+
 A `relax` source with `tau: 0` (the default) holds the value. With a value of 0 over a slab
 across the flow it removes the scalar before it re-enters through the periodic side. A
 `wall` source overrides `bottom` over its rectangle: a ground-level area source.
