@@ -23,7 +23,9 @@ This document provides a comprehensive reference for all configuration parameter
 
 ## Configuration File Structure
 
-TorChannel uses YAML format for configuration. The file is organized into logical sections:
+TorChannel uses YAML format for configuration. `config550.yaml` at the top of the repository is a
+complete file to start from: a channel DNS as written, with every other option in it switched off and
+its alternatives on the same line. The file is organized into logical sections:
 
 ```yaml
 grid:          # Grid resolution
@@ -82,6 +84,7 @@ domain:
   Lx: 12.567  # Streamwise domain length (e.g., 4π)
   Ly: 4.189   # Spanwise domain length (e.g., 4π/3)
   Lz: 2.0     # Wall-normal domain height (channel full height, 2δ)
+  gamma: 2.6  # Clustering of the wall-normal grid at the walls
 ```
 
 ### Parameters
@@ -101,6 +104,14 @@ domain:
   - No-slip walls at $z=0$ and $z=L_z$
   - Typical value: $L_z = 2.0$ (normalized by $\delta=1.0$)
 
+- **gamma** (float): Grid stretching parameter of the `symmetric` and `bottom` grids
+  (`stretching_type`); the other grids have their own parameters and do not read it
+  - Controls near-wall grid clustering
+  - Uses hyperbolic tangent stretching: $z(\xi) = \frac{L_z}{2} \left[1 + \frac{\tanh(\gamma\xi)}{\tanh(\gamma)}\right]$
+  - Larger $\gamma$ → more clustering near walls
+  - Typical range: 1.5-3.5
+  - It used to be `flow.gamma`, which is still read. Given in both places it is an error
+
 ---
 
 ## Flow Parameters
@@ -112,7 +123,6 @@ flow:
   Re: 2870.0      # Bulk Reynolds number (Re = U_bulk * Lz / ν)
   Re_tau: 180.0   # Target friction Reynolds number (Re_τ = u_τ * δ / ν)
   U_bulk: 1.0     # Target bulk velocity
-  gamma: 2.6      # Grid stretching parameter
 ```
 
 ### Parameters
@@ -132,12 +142,6 @@ flow:
   - Maintained constant by adjusting pressure gradient forcing
   - Typically normalized to 1.0
   - Actual value: $U_{\text{bulk}} = \frac{1}{V} \iiint u \, dx \, dy \, dz$, where $V = L_x \times L_y \times L_z$
-
-- **gamma** (float): Grid stretching parameter
-  - Controls near-wall grid clustering
-  - Uses hyperbolic tangent stretching: $z(\xi) = \frac{L_z}{2} \left[1 + \frac{\tanh(\gamma\xi)}{\tanh(\gamma)}\right]$
-  - Larger $\gamma$ → more clustering near walls
-  - Typical range: 1.5-3.5
 
 ### Relationship Between Re and Re_τ
 
@@ -307,7 +311,7 @@ time:
   dt_min: 0.002           # Minimum allowed timestep
 
   # Time integration scheme
-  scheme: "AB2"  # Options: "AB2", "RK3", "FE"
+  scheme: "AB2"  # Options: "AB2", "RK3"
 ```
 
 ### Basic Parameters
@@ -329,7 +333,7 @@ time:
 
 - **CFL_target** (float): Target CFL number
   - $\text{CFL} = \Delta t \times \left(\frac{|u|}{\Delta x} + \frac{|v|}{\Delta y} + \frac{|w|}{\Delta z}\right)$
-  - Typical range: 0.2-0.4 with AB2, up to about 0.6 with RK3
+  - Typical range: 0.2-0.4 with AB2. The stability limit of RK3 is $\sqrt{3}$
   - Smaller CFL → more stable but slower
   - Automatically adjusts $\Delta t$ to maintain target CFL
 
@@ -369,18 +373,6 @@ scheme: "RK3"
   allows a larger one: the advective limit is $\text{CFL} = \sqrt{3}$
 - Self-starting: no history crosses a step
 - Plain channel and LES only; with obstacles or the canopy the solver stops with an error
-
-#### Forward Euler (FE)
-```yaml
-scheme: "FE"
-```
-- Simple 1st-order explicit scheme
-- Fully explicit treatment of all terms
-- **Disadvantages**:
-  - Low accuracy (1st-order)
-  - Strict stability limits
-  - Requires very small dt
-- **Use case**: Basic testing and debugging only, not recommended for production
 
 ### Recommendations
 
@@ -688,7 +680,7 @@ A run on several processes gives the fields of the run on one to rounding.
 
 What works on several processes: AB2 and RK3, both pressure methods, obstacles, LES
 and the scalar. What does not yet: statistics (`n_stats` must be 0), the canopy, a
-wall velocity and `scheme: FE`. The start field and the obstacle mask are built for the whole
+wall velocity. The start field and the obstacle mask are built for the whole
 domain in host memory by every process.
 
 ### GPU Requirements
@@ -855,12 +847,12 @@ domain:
   Lx: 12.567  # 4π
   Ly: 4.189   # 1.5π
   Lz: 2.0
+  gamma: 2.6
 
 flow:
   Re: 2870.0
   Re_tau: 180.0
   U_bulk: 1.0
-  gamma: 2.6
 
 time:
   dt: 0.005
@@ -891,11 +883,9 @@ statistics:
 
 ### Time Integration
 
-1. **Use AB2 or RK3**, not FE
+1. **Enable adaptive timestepping** to maintain target CFL
 
-2. **Enable adaptive timestepping** to maintain target CFL
-
-3. **Set conservative CFL** (0.2-0.3) for safety
+2. **Set conservative CFL** (0.2-0.3) for safety
 
 4. **Allow settling time** before collecting statistics (t_stats ≈ 50-100)
 

@@ -24,6 +24,7 @@ domain:
   Lx: 12.566370614359172   # 4*pi
   Ly: 6.283185307179586    # 2*pi
   Lz: 1.0                  # open channel: Lz = delta
+  gamma: 1.6       # -> dz1+ = 0.37, dz_max+ = 2.44, 22 cells below z+ = 10
   stretching_type: "bottom"   # cluster at the single (bottom) wall only
 
 flow:
@@ -44,7 +45,6 @@ flow:
   Re: 2792.8       # NOTE: the solver reads this as nu = 1/Re  -> nu = 3.5807e-4
   Re_tau: 180.0    # diagnostic/target only; delta = Lz for a neumann top wall
   U_bulk: 1.0      # enforced by the bulk-velocity forcing controller
-  gamma: 1.6       # -> dz1+ = 0.37, dz_max+ = 2.44, 22 cells below z+ = 10
 
 boundary_conditions:
   top_wall:

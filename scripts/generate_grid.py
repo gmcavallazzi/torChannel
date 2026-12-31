@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 import torch
 import yaml
 import argparse
-from torchannel.utils import generate_grid, plot_grid, save_grid_csv
+from torchannel.utils import generate_grid, grid_gamma, plot_grid, save_grid_csv
 
 # Set double precision for stability
 torch.set_default_dtype(torch.float64)
@@ -43,7 +43,7 @@ def main():
     Ly = config['domain']['Ly']
     Lz = config['domain']['Lz']
 
-    gamma = config['flow']['gamma']
+    gamma = grid_gamma(config)
 
     # Reynolds number (allow command line override)
     Re_config = config['flow']['Re']

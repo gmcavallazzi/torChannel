@@ -208,11 +208,9 @@ def test_dt_respects_the_explicit_viscous_limit(tmp_path):
     assert flow.compute_cfl_dt() * lam < 1.0
 
 
-def test_unknown_model_and_scheme_are_rejected(tmp_path):
+def test_unknown_model_is_rejected():
     with pytest.raises(ValueError, match="les.model"):
         _sgs(model="dynamic")
-    with pytest.raises(ValueError, match="IMEX"):
-        ChannelFlow(_config(tmp_path, les={"enabled": True}, time={"scheme": "FE"}))
 
 
 def test_stationarity_check_tells_settled_from_drifting():

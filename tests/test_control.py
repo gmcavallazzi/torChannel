@@ -136,7 +136,7 @@ def test_indivisible_control_shape_is_rejected(tmp_path):
 def test_non_imex_scheme_is_rejected(tmp_path):
     p = _config(tmp_path)
     cfg = yaml.safe_load(open(p))
-    cfg["time"]["scheme"] = "FE"
+    cfg["time"]["scheme"] = "RK3"
     open(p, "w").write(yaml.safe_dump(cfg))
     with pytest.raises(NotImplementedError, match="IMEX"):
         ChannelFlowEnv(p)

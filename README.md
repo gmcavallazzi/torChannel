@@ -117,7 +117,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Geometry | Plane channel, optionally with grid-aligned solid obstacles (cubes, boxes, height maps). Periodic in x and y; walls in z |
 | Turbulence | DNS by default; wall-resolved LES with WALE, Vreman, Smagorinsky (undamped, a baseline) or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
-| Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time; `FE` for testing. Obstacles, canopy and control need `AB2` |
+| Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time. Obstacles, canopy, scalars, vegetation and control need `AB2` |
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
 | Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
 | Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |

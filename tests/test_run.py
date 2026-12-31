@@ -14,8 +14,8 @@ from torchannel.solver import ChannelFlow
 def _config(folder, **sections):
     cfg = {
         'grid': {'nx': 16, 'ny': 16, 'nz': 16},
-        'domain': {'Lx': 4.0, 'Ly': 2.0, 'Lz': 2.0},
-        'flow': {'Re': 3000.0, 'Re_tau': 180.0, 'U_bulk': 1.0, 'gamma': 1.6},
+        'domain': {'Lx': 4.0, 'Ly': 2.0, 'Lz': 2.0, 'gamma': 1.6},
+        'flow': {'Re': 3000.0, 'Re_tau': 180.0, 'U_bulk': 1.0},
         'initialization': {'type': 'vortices', 'perturbation_intensity': 0.2,
                            'n_vortices': 4, 'seed': 3},
         'time': {'dt': 5e-3, 'CFL_target': 0.3, 'n_steps': 6},
@@ -146,9 +146,50 @@ def test_blow_up_stops_the_run_and_fails_the_job(tmp_path):
     assert not (tmp_path / 'fields_final.npz').exists()
 
 
-def test_unknown_time_scheme_is_rejected(tmp_path):
+def test_the_reference_config_runs(tmp_path):
+    """config550.yaml lists every option: it must stay one the code accepts."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, 'config550.yaml')) as f:
+        cfg = yaml.safe_load(f)
+    assert not any(cfg[k]['enabled'] for k in ('les', 'obstacles', 'canopy', 'vegetation'))
+    assert len(cfg['scalars']) == 2 and not any(s['enabled'] for s in cfg['scalars'])
+    cfg['grid'].update(nx=16, ny=16, nz=16)
+    cfg['flow'].update(Re=3000.0, Re_tau=180.0)
+    cfg['domain']['gamma'] = 1.6
+    cfg['time'].update(n_steps=4, dt_min=1e-5)
+    cfg['compute']['device'] = 'cpu'
+    cfg['output'].update(results_folder=str(tmp_path), n_out=2, n_save=4)
+    cfg['statistics'].update(n_stats=2, t_stats=0.0)
+    path = tmp_path / 'config.yaml'
+    with open(path, 'w') as f:
+        yaml.safe_dump(cfg, f)
+    flow = ChannelFlow(str(path))
+    assert flow.run_simulation() is True
+    assert flow.sgs is None and flow.obstacles is None and not flow.scalars and flow.vegetation is None
+    assert (tmp_path / 'turbulence_stats.npz').exists()
+
+
+@pytest.mark.parametrize('scheme', ['RK4', 'FE'])        # FE was a scheme once
+def test_unknown_time_scheme_is_rejected(tmp_path, scheme):
     with pytest.raises(ValueError, match='time.scheme'):
-        ChannelFlow(_config(tmp_path, time={'scheme': 'RK4'}))
+        ChannelFlow(_config(tmp_path, time={'scheme': scheme}))
+
+
+def test_gamma_belongs_to_the_domain(tmp_path):
+    """domain.gamma; flow.gamma is where it used to be and gives the same grid."""
+    new = ChannelFlow(_config(tmp_path / 'new'))
+    path = _config(tmp_path / 'old')
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    cfg['flow']['gamma'] = cfg['domain'].pop('gamma')
+    with open(path, 'w') as f:
+        yaml.safe_dump(cfg, f)
+    assert torch.equal(ChannelFlow(path).z_f, new.z_f)
+    cfg['domain']['gamma'] = 2.0                    # in both: one would be ignored
+    with open(path, 'w') as f:
+        yaml.safe_dump(cfg, f)
+    with pytest.raises(ValueError, match='gamma'):
+        ChannelFlow(path)
 
 
 @pytest.mark.parametrize('kind', ['vortices', 'parabolic', 'uniform'])

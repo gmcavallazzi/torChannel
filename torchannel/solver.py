@@ -17,9 +17,6 @@ from torchannel.operators import (
     advection_u,
     advection_v,
     advection_w,
-    diffusion_u,
-    diffusion_v,
-    diffusion_w,
     diffusion_xy_u,
     diffusion_xy_v,
     diffusion_xy_w,
@@ -37,6 +34,7 @@ from torchannel.utils import (
     compute_u_tau,
     generate_double_stretched_grid,
     generate_grid,
+    grid_gamma,
     generate_hybrid_grid,
     max_neighbour_ratio,
     plot_grid,
@@ -199,9 +197,9 @@ class ChannelFlow:
         self.nu = 1.0 / flow['Re']
         self.Re_tau = flow['Re_tau']
         self.U_bulk = flow['U_bulk']
-        # flow.gamma shapes the symmetric and bottom grids only
-        self.gamma = flow['gamma'] if self.stretching_type in ('symmetric', 'bottom') \
-            else flow.get('gamma', 0.0)
+        # domain.gamma shapes the symmetric and bottom grids only
+        self.gamma = grid_gamma(
+            config, default=None if self.stretching_type in ('symmetric', 'bottom') else 0.0)
         # Constant body force (per unit mass) instead of constant flow rate.
         # Fixes u_tau a priori; U_bulk is then only the initial bulk velocity.
         self.pressure_gradient = flow.get('pressure_gradient', None)
@@ -256,17 +254,13 @@ class ChannelFlow:
 
         # AB2: AB2 + Crank-Nicolson in z ('IMEX' is the old name, kept as an alias).
         # RK3: low-storage RK3 (Spalart, Moser & Rogers 1991, as CaNS), Crank-Nicolson in
-        # z in every substep. FE: forward Euler, for tests and small cases.
+        # z in every substep.
         scheme = time_cfg.get('scheme', 'AB2')
         scheme = 'AB2' if scheme == 'IMEX' else scheme
-        if scheme not in ('AB2', 'RK3', 'FE'):
-            raise ValueError(f"Unknown time.scheme: {scheme!r}. Must be 'AB2' (or 'IMEX'), 'RK3' or 'FE'")
+        if scheme not in ('AB2', 'RK3'):
+            raise ValueError(f"Unknown time.scheme: {scheme!r}. Must be 'AB2' (or 'IMEX') or 'RK3'")
         self.time_scheme = scheme
         on = [k for k in ('les', 'obstacles', 'canopy') if config.get(k, {}).get('enabled', False)]
-        if scheme == 'FE':
-            needs = on + (['flow.pressure_gradient'] if self.pressure_gradient is not None else [])
-            if needs:
-                raise ValueError(f"{', '.join(needs)} requires time.scheme: AB2 (IMEX)")
         if scheme == 'RK3':
             # A forcing defined at the RK substeps is not the AB2 constraint force, and the
             # obstacles' masked Crank-Nicolson solve has no substep coefficients yet.
@@ -382,8 +376,8 @@ class ChannelFlow:
         if on['obstacles'] and on['canopy']:
             raise ValueError("obstacles and canopy cannot both be enabled")
         if self.slabs.size > 1:
-            if on['canopy'] or self.time_scheme == 'FE':
-                raise NotImplementedError("several processes cannot run the canopy or time.scheme: FE")
+            if on['canopy']:
+                raise NotImplementedError("several processes cannot run the canopy")
 
         self.vegetation = None
         if config.get('vegetation', {}).get('enabled', False):      # before the obstacles: its crowns cast shadows
@@ -937,11 +931,12 @@ class ChannelFlow:
 
         return dt_new
 
-    def _explicit_rhs(self, z_diffusion):
-        """Diffusion minus advection. IMEX leaves out the z-diffusion, which is implicit."""
+    def _explicit_rhs(self):
+        """The explicit right-hand side: xy-diffusion minus advection (the z-diffusion is
+        implicit)."""
         n = (self.nx, self.ny, self.nz)
         d = (self.dx, self.dy)
-        if not z_diffusion and stencils.available(self.u, self.v, self.w):
+        if stencils.available(self.u, self.v, self.w):
             # One Triton kernel, into persistent buffers whose ghosts stay zero.
             # Two sets alternate: the previous step's right-hand side is the AB2 history.
             if self._rhs_buffers is None:
@@ -952,39 +947,16 @@ class ChannelFlow:
                                            self._idz_c_c, self._idz_f_c, self.nu):
                 return out
         if self._use_fused:
-            kernel = (operators.compute_momentum_rhs_fused_v2 if z_diffusion
-                      else operators.compute_momentum_rhs_fused_imex)
-            return kernel(self.u, self.v, self.w, *n, *d, self.dz_c_c, self.dz_f_c, self.nu)
+            return operators.compute_momentum_rhs_fused_imex(
+                self.u, self.v, self.w, *n, *d, self.dz_c_c, self.dz_f_c, self.nu)
 
         uvw = (self.u, self.v, self.w)
         adv = (advection_u(*uvw, *n, *d, self.dz_f_c),
                advection_v(*uvw, *n, *d, self.dz_f_c),
                advection_w(*uvw, *n, *d, self.dz_c_c))
-        if z_diffusion:
-            diff = [f(q, *n, *d, self.dz_c_c, self.dz_f_c, self.nu)
-                    for f, q in zip((diffusion_u, diffusion_v, diffusion_w), uvw)]
-        else:
-            diff = [f(q, *n, *d, self.nu)
-                    for f, q in zip((diffusion_xy_u, diffusion_xy_v, diffusion_xy_w), uvw)]
+        diff = [f(q, *n, *d, self.nu)
+                for f, q in zip((diffusion_xy_u, diffusion_xy_v, diffusion_xy_w), uvw)]
         return tuple(a - b for a, b in zip(diff, adv))
-
-    def step_forward_euler(self, dt):
-        """Fully explicit first-order step, for tests and small cases."""
-        self.apply_bc_uvw()
-        rhs_u, rhs_v, rhs_w = self._explicit_rhs(z_diffusion=True)
-        self.u += dt * rhs_u
-        self.v += dt * rhs_v
-        self.w += dt * rhs_w
-
-        u_bulk = self._bulk_velocity()
-        self.forcing = (self.U_bulk - u_bulk) / dt
-        self._shift_u(dt * self.forcing)
-
-        self.apply_bc_uvw()
-        self.p = self._solve_pressure(self._divergence() / dt)
-        self._subtract_gradient(self.p, dt)
-        self.apply_bc_uvw()
-        return u_bulk, self.forcing
 
     def step_imex(self, dt):
         """One AB2 step; returns (bulk velocity, body force).
@@ -1081,7 +1053,7 @@ class ChannelFlow:
         self.apply_bc_uvw()
         if self._fused_increment(dt, dt_t, a_now, a_prev, slot, store_n):
             return
-        rhs = self._explicit_rhs(z_diffusion=False)
+        rhs = self._explicit_rhs()
         if self.sgs is not None:
             self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
             self._nut_is_current = False
@@ -1236,7 +1208,7 @@ class ChannelFlow:
         The body force is NOT in H: AB2 would apply 1.5 f_n - 0.5 f_{n-1},
         extrapolating a quantity whose purpose is to make THIS step land on target.
         """
-        rhs = self._explicit_rhs(z_diffusion=False)
+        rhs = self._explicit_rhs()
         if self.sgs is not None:
             self.sgs.add_rhs(self.u, self.v, self.w, *rhs, update=not self._nut_is_current)
             self._nut_is_current = False
@@ -1318,8 +1290,7 @@ class ChannelFlow:
 
     def run_simulation(self):
         """Advance to n_steps or t_max. Returns False if the solution blew up."""
-        advance = {'AB2': self.step_imex, 'RK3': self.step_rk3,
-                   'FE': self.step_forward_euler}[self.time_scheme]
+        advance = {'AB2': self.step_imex, 'RK3': self.step_rk3}[self.time_scheme]
         header = self._print_header()
         extra = () if self.obstacles is None else ('form_drag', 'fric_drag')
         if self.vegetation is not None:
@@ -1380,8 +1351,7 @@ class ChannelFlow:
     def _print_header(self):
         """Grid summary and column titles; returns the titles."""
         scheme = {'AB2': "AB2 + Crank-Nicolson z-diffusion",
-                  'RK3': "low-storage RK3 + Crank-Nicolson z-diffusion per substep",
-                  'FE': "Forward Euler (Explicit)"}
+                  'RK3': "low-storage RK3 + Crank-Nicolson z-diffusion per substep"}
         plus = self.Re_tau / self.delta             # 1 / wall unit, at the target Re_tau
         dz_min, dz_max = self.dz_f.min().item(), self.dz_f.max().item()
         print("="*90, flush=True)

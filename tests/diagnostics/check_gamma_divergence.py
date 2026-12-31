@@ -31,7 +31,8 @@ def check_gamma():
         print(f"\n>>> Testing gamma = {g} <<<")
         
         # Update config
-        config['flow']['gamma'] = g
+        config['flow'].pop('gamma', None)
+        config['domain']['gamma'] = g
         
         # Ensure we don't overwrite main results
         config['output']['results_folder'] = f'results_gamma_test_{g}'
