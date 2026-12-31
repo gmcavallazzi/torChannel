@@ -257,6 +257,9 @@ class ChannelFlow:
         # z in every substep.
         scheme = time_cfg.get('scheme', 'AB2')
         scheme = 'AB2' if scheme == 'IMEX' else scheme
+        if scheme == 'FE':
+            raise ValueError("time.scheme: FE (forward Euler) is not supported any more. "
+                             "Use 'AB2' or 'RK3'.")
         if scheme not in ('AB2', 'RK3'):
             raise ValueError(f"Unknown time.scheme: {scheme!r}. Must be 'AB2' (or 'IMEX') or 'RK3'")
         self.time_scheme = scheme

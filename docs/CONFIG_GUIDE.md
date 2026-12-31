@@ -352,8 +352,10 @@ time:
 
 ### Time Integration Schemes
 
-Both production schemes treat wall-normal (z) diffusion implicitly (Crank-Nicolson), so
+Both schemes treat wall-normal (z) diffusion implicitly (Crank-Nicolson), so
 the fine near-wall spacing does not limit $\Delta t$, and both are second order in time.
+The forward Euler scheme (`scheme: "FE"`) of earlier versions is gone: a config that
+still asks for it stops with a message that names these two.
 
 #### AB2 (default)
 ```yaml

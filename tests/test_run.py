@@ -169,10 +169,15 @@ def test_the_reference_config_runs(tmp_path):
     assert (tmp_path / 'turbulence_stats.npz').exists()
 
 
-@pytest.mark.parametrize('scheme', ['RK4', 'FE'])        # FE was a scheme once
-def test_unknown_time_scheme_is_rejected(tmp_path, scheme):
+def test_unknown_time_scheme_is_rejected(tmp_path):
     with pytest.raises(ValueError, match='time.scheme'):
-        ChannelFlow(_config(tmp_path, time={'scheme': scheme}))
+        ChannelFlow(_config(tmp_path, time={'scheme': 'RK4'}))
+
+
+def test_forward_euler_says_it_is_gone(tmp_path):
+    """FE was a scheme once: a config that still asks for it is told what to use."""
+    with pytest.raises(ValueError, match="FE .* not supported any more.*'AB2' or 'RK3'"):
+        ChannelFlow(_config(tmp_path, time={'scheme': 'FE'}))
 
 
 def test_gamma_belongs_to_the_domain(tmp_path):
