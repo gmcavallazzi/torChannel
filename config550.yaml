@@ -1,128 +1,186 @@
-# ==============================================================================
-# DNS CHANNEL FLOW CONFIGURATION
-# ==============================================================================
+# torChannel reference configuration
+#
+# As written: DNS of a closed turbulent channel at Re_tau = 550 (two no-slip walls, bulk
+# velocity held). Run it with:  torchannel-run config550.yaml
+#
+# Every other option is here too, switched off. Alternatives are on the same line after `|`.
+#   a section (les, obstacles, canopy, vegetation) or a scalar  ->  enabled: true
+#   a single option                                             ->  replace its null or 0
+#   a line that starts with `#`                                 ->  remove the `#`
+# Lengths are in units of the half height delta, velocities of U_bulk.
+# Files and folders: an absolute path, or one relative to the folder the run is started from.
+# docs/CONFIG_GUIDE.md has the details.
 
-# ------------------------------------------------------------------------------
-# GRID PARAMETERS
-# ------------------------------------------------------------------------------
 grid:
-  nx: 768    # Number of grid points in streamwise (x) direction
-  ny: 768    # Number of grid points in spanwise (y) direction
-  nz: 180    # Number of grid points in wall-normal (z) direction
+  nx: 768                    # points along x (streamwise, periodic); even
+  ny: 768                    # points along y (spanwise, periodic); even
+  nz: 180                    # points along z (wall-normal); leave out on hybrid | double grids
+  # nz_uniform: 90           # hybrid grid: levels below z_transition  } together they
+  # nz_stretched: 90         # hybrid grid: levels above it            } replace nz
+  # nz_canopy: 80            # double grid: levels inside the canopy   } together they
+  # nz_outer: 180            # double grid: levels above it            } replace nz
 
-# ------------------------------------------------------------------------------
-# DOMAIN SIZE
-# ------------------------------------------------------------------------------
 domain:
-  Lx: 15.707  # Streamwise domain length (5π for this case)
-  Ly: 6.282   # Spanwise domain length (2π for this case)
-  Lz: 2.0     # Wall-normal domain height (channel half-height = 1.0)
+  Lx: 15.707                 # 5 pi
+  Ly: 6.282                  # 2 pi
+  Lz: 2.0                    # wall to wall: delta = Lz / 2 (open channel: delta = Lz)
+  stretching_type: symmetric # symmetric (fine at both walls) | bottom (fine at the bottom wall) | uniform
+                             # | hybrid (uniform, then stretched: obstacles) | double (canopy)
+  gamma: 2.6                 # symmetric | bottom: how much finer at the wall, larger is finer; unused by the others
+  # z_transition: 0.25       # hybrid | double: where the lower part of the grid ends
+  # gamma_stretched: auto    # hybrid: auto (continues the uniform spacing smoothly) | a number
+  # gamma_canopy: 2.0        # double: clustering at the bed and at the canopy tips
+  # gamma_outer: auto        # double: auto (smooth across the tips) | a number
+  # dz_bed: 0.001            # double: first cell at the bed  } give both, instead
+  # dz_tip: 0.002            # double: last cell at the tips  } of gamma_canopy
 
-# ------------------------------------------------------------------------------
-# FLOW PARAMETERS
-# ------------------------------------------------------------------------------
 flow:
-  Re: 10000.0      # NOTE: the solver reads this as nu = 1/Re directly
-                   # (nu = 1e-4). It is NOT U_bulk*Lz/nu.
-  Re_tau: 550.0    # Target friction Reynolds number (Re_τ = u_τ * δ / ν, where δ = Lz/2)
-  U_bulk: 1.0      # Target bulk velocity (enforced via forcing)
-  gamma: 2.6       # Grid stretching parameter for wall-normal direction (higher = more clustering near walls)
+  Re: 10000.0                # 1 / nu, that is U_bulk delta / nu with U_bulk = delta = 1
+  Re_tau: 550.0              # the u_tau delta / nu you expect: it defines the wall units of statistics and printout,
+                             # and does not drive the flow
+  U_bulk: 1.0                # bulk velocity, held exactly by a uniform body force
+  pressure_gradient: null    # null (hold U_bulk) | a number: that constant body force instead, which fixes u_tau
 
-# ------------------------------------------------------------------------------
-# INITIALIZATION
-# ------------------------------------------------------------------------------
+boundary_conditions:
+  top_wall: {type: dirichlet}    # dirichlet (no-slip wall: closed channel) | neumann (free slip: open channel)
+
 initialization:
-  # Initial flow field type. Valid: "parabolic", "uniform", "vortices",
-  # "interpolate".
-  type: "vortices"
+  type: vortices             # vortices | parabolic | uniform | interpolate (field_file from another grid, t = 0)
+  perturbation_intensity: 0.08   # vortices and noise, relative to U_bulk; with 0 the flow stays laminar
+  n_vortices: 4              # across the span; even
+  seed: 20260803             # a number (repeatable start) | null
+  field_file: null           # null (fresh start) | a field file to restart from (type is then ignored), as an
+                             # absolute path or relative to the folder the run is started from, not to this
+                             # file: "results_re550/fields.npz" | "/data/runs/re550/fields.npz"
+  reset_time: false          # on a restart: false (time and step continue) | true (back to 0)
+  source_half: lower         # interpolate from a taller domain: lower (take its lower part) | stretch
 
-  # Parameters for vortex initialization
-  perturbation_intensity: 0.08  # Amplitude of the vortices and of the noise
-  n_vortices: 4                # Number of vortices across the span (even)
-  seed: 20260803               # Reproducible perturbations; omit for unseeded
-
-  # RESTART FROM CHECKPOINT (uncomment to enable).
-  # field_file: "<results folder>/fields.npz"
-  # reset_time: false           # false: continue from saved time/step
-
-  # NOTE: If field_file is in the output folder, it will be preserved during folder cleaning
-  # NOTE: transition to turbulence from "vortices" takes O(100) time units and
-  # can relaminarize. Seeding from an existing turbulent field via
-  # type: "interpolate" is far more reliable -- see examples/re180_open/.
-
-# ------------------------------------------------------------------------------
-# POISSON SOLVER
-# ------------------------------------------------------------------------------
-solver:
-  type: "fft"  # Poisson solver type. Options: "fft" (fast, recommended), "direct" (slow, for testing)
-
-# ------------------------------------------------------------------------------
-# TIME INTEGRATION
-# ------------------------------------------------------------------------------
 time:
-  dt: 0.002               # Initial timestep (will adapt if dt_update_interval > 0)
-  n_steps: 2000000000        # Maximum number of timesteps
-  t_max: 300.0            # Maximum physical time (simulation stops at min(n_steps, t_max/dt))
+  scheme: AB2                # AB2 | RK3 (not with obstacles, canopy, scalars, vegetation or wall control)
+  dt: 0.002                  # first time step
+  dt_update_interval: 10     # adapt dt every so many steps | 0 (dt stays fixed)
+  CFL_target: 0.28           # Courant number the adaptive dt aims at. Stability limit of RK3: sqrt(3)
+  dt_max: 0.011              # bounds of the adaptive time step
+  dt_min: 0.0003
+  t_max: 300.0               # stop at this time ...
+  n_steps: 2000000000        # ... or after this many steps, whichever comes first
 
-  # Adaptive timestep control
-  CFL_target: 0.28        # Target CFL number for adaptive timestep
-  dt_update_interval: 10  # Update dt every N steps (0 = disable adaptive timestepping)
-  dt_max: 0.011           # Maximum allowed timestep
-  dt_min: 0.0003           # Minimum allowed timestep
+solver:
+  type: fft                  # fft | direct (dense matrix: tiny grids only)
+  poisson: thomas            # thomas (float64 sweep along z) | diagonal (float32: with mixed | float32)
+  incremental_pressure: true # true (p is the physical pressure) | false (a one-step potential); same velocity
 
-  # Time integration scheme
-  scheme: "IMEX"  # Options: "IMEX" (implicit wall-normal diffusion, recommended)
-                  #          "FE"   (Forward Euler, testing/small cases only)
-                  # There is no standalone "AB2" scheme: AB2 is the explicit
-                  # predictor inside IMEX. "RK3" raises NotImplementedError.
-
-# ------------------------------------------------------------------------------
-# COMPUTE DEVICE
-# ------------------------------------------------------------------------------
 compute:
-  device: "auto"  # Options: "cuda" (GPU), "cpu", "auto" (uses GPU if available)
+  device: auto               # auto (the GPU if there is one) | cuda | cpu
+  precision: float64         # float64 (reference) | mixed (float32 fields, float64 pressure solve) | float32
+  slabs: auto                # with --gpus 0,1 the domain is cut along: auto (the longer side) | x | y
 
-# ------------------------------------------------------------------------------
-# OUTPUT CONTROL
-# ------------------------------------------------------------------------------
 output:
-  results_folder: results_big_550_stats  # Output directory (created if doesn't exist)
-  n_out: 200                   # Print diagnostics every n_out steps
-  n_save: 4000                 # Save flow fields every n_save steps
+  results_folder: results_re550   # absolute, or relative to the folder the run is started from; made if missing
+  n_out: 200                 # print and record the diagnostics every so many steps
+  n_save: 4000               # overwrite the checkpoint fields.npz every so many steps
+  n_snapshot: 0              # 0 | n: also keep a fields_t<time>.npz every n steps
+  clean_results_on_fresh_start: false   # false | true (empty the folder first; never on a restart)
+  t_movie: 0.0               # 0 | a time interval: write the scalars alone as movie_t<time>.npz, for films
+  movie_zmax: null           # null (every level) | a height: the movie files stop there
 
-  # Saved files:
-  #   - fields_init.npz: Initial flow field
-  #   - fields.npz: Latest checkpoint (updated every n_save steps)
-  #   - fields_final.npz: Final flow field
-  #   - timeseries.npz: Time history of bulk velocity, u_tau, forcing
-
-# ------------------------------------------------------------------------------
-# TURBULENCE STATISTICS
-# ------------------------------------------------------------------------------
 statistics:
-  # NOTE: statistics are enabled by n_stats > 0. There is no 'enabled' key --
-  # the one that used to sit here was silently ignored by the code.
+  n_stats: 250               # sample every so many steps | 0 (no statistics: this is the only switch)
+  t_stats: 101.0             # start sampling after this time
+  output_file: turbulence_stats.npz          # the means, written at the end, in results_folder
+  state_file: turbulence_stats_state.npz     # running sums, saved with every checkpoint, in results_folder
+  # Where the 2-D spectra are taken. Two ways to say it, and only one is used:
+  spectra_z: null            # null (z_plus_target decides) | [0.027, 0.2, 1.0]: heights z, as many as wanted;
+                             # the only way that is right with a free-slip top (open channel, canopy)
+  z_plus_target: 15.0        # used when spectra_z is null: one height in wall units, at both walls. The wall
+                             # unit is delta / flow.Re_tau, the Re_tau typed above and not the one the run reaches
+  restart_state_file: null   # null | a state file whose sums this run keeps adding to (path as for field_file):
+                             # "results_re550/turbulence_stats_state.npz"
 
-  # Collection parameters
-  n_stats: 250     # Collect statistics every n_stats steps
-  t_stats: 101.0    # Start collecting statistics after this physical time
+# Large-eddy simulation: an eddy viscosity added to nu. Wall-resolved, there is no wall model.
+# Runs with both time schemes and with everything below.
+les:
+  enabled: false
+  model: wale                # wale | vreman | smagorinsky (no wall damping: a baseline only)
+  coefficient: 0.325         # the model constant, to change with the model: 0.325 (wale) | 0.07 (vreman) | 0.1 (smagorinsky)
+  model_dtype: float32       # float32 | float64: precision of the eddy viscosity
 
-  # Output files
-  output_file: "turbulence_stats.npz"        # Final averaged statistics (saved at end)
-  state_file: "turbulence_stats_state.npz"   # Checkpoint file (auto-saved with fields)
+# Solid, grid-aligned blocks standing on the bottom wall (buildings).
+#   time.scheme must be AB2: the solids have their own implicit solve, which RK3 does not have.
+#   domain.stretching_type should be uniform, or hybrid with z_transition at or above the roofs:
+#   a face that is not on a grid face is moved to the nearest one, with a warning.
+#   The statistics become 3-D time means instead of profiles.
+obstacles:
+  enabled: false
+  type: cubes                # cubes (an array from h, n_x, n_y, layout) | boxes | file
+  h: 1.0                     # cubes: their side
+  n_x: 2                     # cubes: how many along x (even when staggered)
+  n_y: 2                     # cubes: how many along y
+  layout: staggered          # cubes: staggered | aligned
+  # boxes: [[0.5, 1.5, 0.5, 1.5, 0.0, 1.0]]   # type boxes: x0, x1, y0, y1, z0, z1 of each
+  # file: city.npy           # type file: heights (nx, ny) or a mask of cells (nx, ny, nz); path as for field_file
+  n_iter: 1                  # (no-slip, projection) sweeps a step: more leaves less flow in the solids
+  labels: null               # null (cubes and boxes are numbered from 1) | labels.npy: an integer per column (nx, ny)
+  sun: null                  # null | {elevation: 50, azimuth: 120} (degrees; azimuth from +x towards +y)
+                             # | {direction: [x, y, z]}; add periodic: true for shadows that wrap around
 
-  # Spectral parameters
-  z_plus_target: 15.0  # Wall distance in wall units (z⁺) for 2D premultiplied spectra
+# Rigid filaments standing on the bottom wall (immersed boundary), as in an open channel over a canopy.
+#   time.scheme must be AB2: the force of the filaments is applied inside the AB2 step only.
+#   Meant for boundary_conditions.top_wall.type: neumann and domain.stretching_type: double with
+#   z_transition equal to h, so that the grid is fine at the bed and at the tips (a warning otherwise).
+#   Cannot be combined with obstacles, scalars, vegetation or several GPUs.
+canopy:
+  enabled: false
+  h: 0.25                    # height of the filaments
+  n_fil_x: 48                # filaments along x
+  n_fil_y: 36                # filaments along y
+  placement: random_in_tile  # random_in_tile (one per tile, at random in it) | regular (at the tile centres)
+  seed: 0                    # of the random placement
+  diameter: 0.024            # of a filament; left out: 2.2 dx
+  markers_per_ring: 4        # markers around each filament at every level
+  forcing: {ramp_steps: 200, rtol: 1.0e-3, max_iter: 100}   # steps to full strength; tolerance and limit of its solve
 
-  # RESTART STATISTICS FROM CHECKPOINT (uncomment to enable; must exist)
-  # restart_state_file: "results_big_550_stats/turbulence_stats_state.npz"
+# Transported scalars (a temperature, a tracer): as many as there are entries in the list, each
+# with its own name and its own switch. The first is `c` in the field files, the others `c_<name>`.
+#   time.scheme must be AB2: the scalars are advanced with the velocity of the AB2 step.
+#   With or without les, obstacles and vegetation; cannot be combined with the canopy.
+scalars:
+  - name: temperature
+    enabled: false
+    Sc: 0.71                 # nu / diffusivity (Schmidt or Prandtl number)
+    Sc_t: 0.9                # turbulent one, used with les
+    scheme: central          # central | limited (stays in bounds; CFL_target <= 0.5) | upwind (in bounds, diffusive)
+    initial: 0.0             # uniform starting value
+    bottom: {type: dirichlet, value: 1.0}   # dirichlet (value at the wall) | neumann (dc/dz at the wall)
+    top: {type: dirichlet, value: 0.0}      # the same; left out: neumann, 0
+    buoyancy: 0.0            # 0 (passive) | acceleration along z per unit of c: g beta dT delta / U_bulk^2
+    reference: 0.0           # the c that feels no buoyancy
+    hold_mean: false         # false | true (keep the starting mean of the fluid) | the mean to keep
+    # surfaces:              # what the faces of the obstacles and the ground give; the later entry wins a face
+    #   - {name: shade, faces: all, lit: false, type: exchange, coefficient: 0.004, value: 0.2}  # coefficient (value - c)
+    #   - {name: sun, faces: [roof, ground], lit: true, type: flux, flux: 0.02}                  # a given flux
+    #   - {name: hot, faces: walls, labels: [3], type: value, value: 1.0}                        # held at value
+    #   faces: +x | -x | +y | -y | roof | under | ground | walls | buildings (default) | all, one or a list
+    #   narrowed by: box: [x0, x1, y0, y1, z0, z1] | labels: [..] | lit: true | false (needs obstacles.sun)
+    # vegetation: {exchange: 0.01, value: 0.0}   # exchanged with the leaves: dc/dt = exchange a (value - c)
+  - name: tracer             # a second scalar: the same options, its own values; add entries for more
+    enabled: false
+    Sc: 0.7
+    scheme: limited
+    initial: 0.0
+    # sources:               # on the cells whose centres are in the box
+    #   - {type: rate, box: [1.0, 1.2, 3.0, 3.2, 0.0, 0.1], rate: 1.0}      # added to dc/dt
+    #   - {type: relax, box: [15.0, 15.707, 0.0, 6.282, 0.0, 2.0], value: 0.0, tau: 0.02}   # c goes to value over tau
+    #   - {type: wall, box: [1.0, 2.0, 3.0, 4.0], value: 1.0}               # a patch of the bottom wall held at value
+    # vegetation: {deposition: 0.003}            # taken up by the leaves: dc/dt = - deposition a c
 
-  # Statistics computed:
-  #   - Mean profile U(z); dU/dz and omega_y are derived in plot_statistics
-  #   - Reynolds stresses: u'u'(z), v'v'(z), w'w'(z), u'w'(z)
-  #   - 2D premultiplied spectra at z⁺ = z_plus_target: kx*ky*E(kx,ky) for uu, vv, ww, uw
-
-  # NOTE: Statistics are accumulated as running sums. The state_file contains:
-  #   - All running sums (not yet divided by n_samples)
-  #   - n_samples: number of snapshots accumulated
-  # This allows restarting statistics collection after preemption without losing progress!
+# Leaves in the air (prototype): they slow the flow, act on the scalars and shade the surfaces.
+# `a` is the leaf area per volume of air.
+#   time.scheme must be AB2: the drag of the leaves is applied inside the AB2 step only.
+#   With or without les, obstacles and scalars; cannot be combined with the canopy.
+vegetation:
+  enabled: false
+  drag: 0.2                  # du/dt = - drag a |u| u
+  shade: true                # true (with obstacles.sun, a cell with leaves stops the sun) | false
+  file: null                 # null | trees.npz with `lad` (nx, ny, nz), or `height` (nx, ny) with `base` and `lad`
+  boxes: []                  # [] | [[x0, x1, y0, y1, z0, z1, a], ...]: crowns as boxes

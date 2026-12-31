@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 torch.set_default_dtype(torch.float64)
 
 from torchannel.turbstats import TurbulenceStats
-from torchannel.utils import (generate_double_stretched_grid, generate_grid,
+from torchannel.utils import (generate_double_stretched_grid, generate_grid, grid_gamma,
                               generate_hybrid_grid)
 
 
@@ -52,7 +52,7 @@ def build_grid(cfg):
         return generate_hybrid_grid(
             grd['nz_uniform'], grd['nz_stretched'], dom['z_transition'], Lz,
             dom.get('gamma_stretched', 1.8))
-    return generate_grid(cfg['flow']['gamma'], grd['nz'], Lz,
+    return generate_grid(grid_gamma(cfg), grd['nz'], Lz,
                          stretching_type=stretching)
 
 

@@ -28,6 +28,7 @@ domain:
   Lx: 6.283185307179586    # 2*pi
   Ly: 3.141592653589793    # pi
   Lz: 1.0                  # open channel: Lz = delta
+  gamma: 2.0       # at Re_tau 587: dz1+ = 0.54, dz_max+ = 7.6, dx+ = 11.5, dy+ = 5.8
   stretching_type: "bottom"
 
 flow:
@@ -60,7 +61,6 @@ flow:
                    # -> nu = 9.1296e-5, and Re_tau should land near 587, NOT 550.
   Re_tau: 587.0    # expected outcome at the matched Re_b; delta = Lz (neumann top)
   U_bulk: 1.0
-  gamma: 2.0       # at Re_tau 587: dz1+ = 0.54, dz_max+ = 7.6, dx+ = 11.5, dy+ = 5.8
 
 boundary_conditions:
   top_wall:

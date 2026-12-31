@@ -57,8 +57,9 @@ CASES = {
     "canopy": ("rigid canopy, LES", (576, 432, 230), "canopy", "canopy_monti/config_paper.yaml", {},
                (23.3, 23.1)),
     "re912": ("closed channel, DNS", (768, 640, 320), "re912", "re180_closed/config.yaml",
-              {"grid": {"nx": 768, "ny": 640, "nz": 320}, "domain": {"Lx": 2 * PI, "Ly": PI},
-               "flow": {"Re": 18000.0, "Re_tau": 912.0, "gamma": 2.6}},
+              {"grid": {"nx": 768, "ny": 640, "nz": 320},
+               "domain": {"Lx": 2 * PI, "Ly": PI, "gamma": 2.6},
+               "flow": {"Re": 18000.0, "Re_tau": 912.0}},
               (28.4, 17.1)),
 }
 MARGIN_GB = 1.0                                # CUDA context, FFT work areas, fragmentation

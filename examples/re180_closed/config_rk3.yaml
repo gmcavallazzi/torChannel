@@ -15,13 +15,13 @@ domain:
   Lx: 12.566370614359172   # 4*pi
   Ly: 6.283185307179586    # 2*pi
   Lz: 2.0                  # closed channel: delta = Lz/2 = 1
+  gamma: 1.6       # -> dz+ = 0.37 at each wall, dz+ = 2.44 at the centreline
   stretching_type: "symmetric"   # cluster at BOTH walls
 
 flow:
   Re: 2792.8       # nu = 1/Re = 3.5807e-4; Re_b matched to MKM chan180
   Re_tau: 180.0    # delta = Lz/2 for a dirichlet top wall
   U_bulk: 1.0      # averaged over the FULL height, as MKM's is
-  gamma: 1.6       # -> dz+ = 0.37 at each wall, dz+ = 2.44 at the centreline
 
 boundary_conditions:
   top_wall:

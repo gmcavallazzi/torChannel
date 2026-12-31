@@ -7,6 +7,10 @@
   into several kernels with temporaries.
   Optionally also the explicit increment of the Crank-Nicolson step,
   A = a N + b N_prev - dt grad p (+ dt f), into N_prev's storage.
+* `scalar_rhs_`: the right-hand side of a scalar (three advection schemes, nu_t and
+  solids as variants), or directly the Euler step or the second half of Heun's step;
+  on slabs the limited scheme takes the cells two away from the neighbours' layers.
+* `buoyancy_`: the buoyancy of a scalar into the increment of w, in one pass.
 * `project_`: u <- u - dt grad p for the three components in one kernel.
 * `divergence_`: div u into a given (nx, ny, nz) buffer (the Poisson solve's input).
 * `project_update_`: u <- u - grad phi (+ a uniform shift of u), and p <- p + phi/dt
@@ -199,11 +203,19 @@ if _HAVE_TRITON:
     def _scalar_rhs_kernel(c, u, v, w, out, nut, fl, idzf, idzc, rz,
                            cs0, cs1, us0, us1, vs0, vs1, ws0, ws1, os0, os1,
                            ns0, ns1, fs0, fs1, nx, ny, nz, cst,
+                           far, ffar, qs0, qs1, gs0, gs1, dtp,
                            BJ: tl.constexpr, BK: tl.constexpr, SCHEME: tl.constexpr,
-                           HAS_NUT: tl.constexpr, HAS_SOLID: tl.constexpr):
+                           HAS_NUT: tl.constexpr, HAS_SOLID: tl.constexpr,
+                           CUT: tl.constexpr, UPDATE: tl.constexpr):
         # out[i-1, j-1, k-1] = -div(u c) + div(D grad c) at cell (i, j, k), the operator
         # of Scalar.rhs: the six face fluxes of each cell, each formed by both its cells.
         # SCHEME: 0 central, 1 upwind, 2 limited. fl: 1 in fluid cells, ghosts included.
+        # CUT: the axis along which the domain is cut into slabs (0 or 1), or -1. The
+        # limited scheme reaches two cells: across a cut those are in `far` (c) and
+        # `ffar` (fl), two layers along that axis, what is below and what is above.
+        # UPDATE, r being that right-hand side and dt = *dtp:
+        #   0  out = r           1  out = c + dt r (an Euler step)
+        #   2  out = (out + c + dt r) / 2 (the second half of Heun's step, on c = c*)
         idx = tl.load(cst)
         idy = tl.load(cst + 1)
         alpha = tl.load(cst + 2)
@@ -256,10 +268,31 @@ if _HAVE_TRITON:
             jpp = tl.where(j <= ny - 1, j + 2, 2)
             low = (k >= 2)[None, :]                               # cell k-1 is interior
             high = (k <= nz - 1)[None, :]                         # cell k+1 is interior
-            dxmm = cxm - _ld(c, cs0, cs1, imm, j, k, m)
-            dxpp = _ld(c, cs0, cs1, ipp, j, k, m) - cxp
-            dymm = cym - _ld(c, cs0, cs1, i, jmm, k, m)
-            dypp = _ld(c, cs0, cs1, i, jpp, k, m) - cyp
+            cxmm = _ld(c, cs0, cs1, imm, j, k, m)
+            cxpp = _ld(c, cs0, cs1, ipp, j, k, m)
+            cymm = _ld(c, cs0, cs1, i, jmm, k, m)
+            cypp = _ld(c, cs0, cs1, i, jpp, k, m)
+            if HAS_SOLID:
+                fxmm = _ld(fl, fs0, fs1, imm, j, k, m)
+                fxpp = _ld(fl, fs0, fs1, ipp, j, k, m)
+                fymm = _ld(fl, fs0, fs1, i, jmm, k, m)
+                fypp = _ld(fl, fs0, fs1, i, jpp, k, m)
+            if CUT == 0:        # only the first and the last plane of the slab read `far`
+                below, above = m & (i < 2), m & (i > nx - 1)
+                cxmm = tl.where(below, _ld(far, qs0, qs1, 0, j, k, below), cxmm)
+                cxpp = tl.where(above, _ld(far, qs0, qs1, 1, j, k, above), cxpp)
+                if HAS_SOLID:
+                    fxmm = tl.where(below, _ld(ffar, gs0, gs1, 0, j, k, below), fxmm)
+                    fxpp = tl.where(above, _ld(ffar, gs0, gs1, 1, j, k, above), fxpp)
+            if CUT == 1:
+                below, above = m & (j < 2)[:, None], m & (j > ny - 1)[:, None]
+                j0 = j * 0
+                cymm = tl.where(below, _ld(far, qs0, qs1, i, j0, k, below), cymm)
+                cypp = tl.where(above, _ld(far, qs0, qs1, i, j0 + 1, k, above), cypp)
+                if HAS_SOLID:
+                    fymm = tl.where(below, _ld(ffar, gs0, gs1, i, j0, k, below), fymm)
+                    fypp = tl.where(above, _ld(ffar, gs0, gs1, i, j0 + 1, k, above), fypp)
+            dxmm, dxpp, dymm, dypp = cxm - cxmm, cxpp - cxp, cym - cymm, cypp - cyp
             dzmm = czm - _ld(c, cs0, cs1, i, j, k - 2, m & low)
             dzpp = _ld(c, cs0, cs1, i, j, k + 2, m & high) - czp
             # the slope of the cell upstream of each face only: a third fewer than one
@@ -276,10 +309,10 @@ if _HAVE_TRITON:
             hzp = _half_slope_of(tl.where(pzp, dzm, dzp), tl.where(pzp, dzp, dzpp), tl.where(pzp, rc, rp))
             if HAS_SOLID:       # no slope in a cell that touches a solid along the direction
                 sx, sy, sz = fxm * fc * fxp, fym * fc * fyp, fzm * fc * fzp
-                hxm *= tl.where(pxm, _ld(fl, fs0, fs1, imm, j, k, m) * fxm * fc, sx)
-                hxp *= tl.where(pxp, sx, fc * fxp * _ld(fl, fs0, fs1, ipp, j, k, m))
-                hym *= tl.where(pym, _ld(fl, fs0, fs1, i, jmm, k, m) * fym * fc, sy)
-                hyp *= tl.where(pyp, sy, fc * fyp * _ld(fl, fs0, fs1, i, jpp, k, m))
+                hxm *= tl.where(pxm, fxmm * fxm * fc, sx)
+                hxp *= tl.where(pxp, sx, fc * fxp * fxpp)
+                hym *= tl.where(pym, fymm * fym * fc, sy)
+                hyp *= tl.where(pyp, sy, fc * fyp * fypp)
                 hzm *= tl.where(pzm, _ld(fl, fs0, fs1, i, j, k - 2, m & low) * fzm * fc, sz)
                 hzp *= tl.where(pzp, sz, fc * fzp * _ld(fl, fs0, fs1, i, j, k + 2, m & high))
             axm, axp = tl.where(pxm, cxm + hxm, cc - hxm), tl.where(pxp, cc + hxp, cxp - hxp)
@@ -312,7 +345,28 @@ if _HAVE_TRITON:
              + (gzm - gzp) * tl.load(idzf + km, mask=k <= nz, other=0.0)[None, :])
         if HAS_SOLID:
             r = r * fc
-        tl.store(out + (i - 1) * os0 + (j[:, None] - 1) * os1 + (k[None, :] - 1), r, mask=m)
+        po = out + (i - 1) * os0 + (j[:, None] - 1) * os1 + (k[None, :] - 1)
+        if UPDATE == 1:
+            r = cc + tl.load(dtp) * r
+        if UPDATE == 2:
+            r = 0.5 * (tl.load(po, mask=m) + cc + tl.load(dtp) * r)
+        tl.store(po, r, mask=m)
+
+    @triton.jit
+    def _buoyancy_kernel(w, half, c, ws0, ws1, hs0, hs1, cs0, cs1, nx, ny, nz, cst,
+                         BJ: tl.constexpr, BK: tl.constexpr):
+        # w[i, j, k] += a (half[i-1, j-1, k-1] + c[i, j, k] + c[i, j, k+1]) - b at the
+        # interior w nodes, k = 1..nz-1: the buoyancy of Scalar.add_buoyancy in one pass
+        a = tl.load(cst)
+        b = tl.load(cst + 1)
+        i = tl.program_id(0) + 1
+        j = tl.program_id(1) * BJ + 1 + tl.arange(0, BJ)
+        k = tl.program_id(2) * BK + 1 + tl.arange(0, BK)
+        m = (j <= ny)[:, None] & (k <= nz - 1)[None, :]
+        h = tl.load(half + (i - 1) * hs0 + (j[:, None] - 1) * hs1 + (k[None, :] - 1), mask=m, other=0.0)
+        f = a * (h + _ld(c, cs0, cs1, i, j, k, m) + _ld(c, cs0, cs1, i, j, k + 1, m)) - b
+        pw = w + i * ws0 + j[:, None] * ws1 + k[None, :]
+        tl.store(pw, tl.load(pw, mask=m) + f, mask=m)
 
     @triton.jit
     def _div_kernel(u, v, w, out, idzf,
@@ -447,24 +501,58 @@ def momentum_rhs_imex_(u, v, w, out, nx, ny, nz, dx, dy, idz_c, idz_f, nu,
 
 
 def scalar_rhs_(c, u, v, w, out, nx, ny, nz, dx, dy, idz_c, idz_f, rz, alpha, sc_t, scheme,
-                nut=None, fluid=None) -> bool:
+                nut=None, fluid=None, cut=None, far=None, fluid_far=None, update=0, dt=None) -> bool:
     """out[:] = -div(u c) + div((alpha + nut / sc_t) grad c) at the cell centres, out:
-    (nx, ny, nz). scheme: 'central', 'upwind' or 'limited'. idz_c, idz_f, rz: 1-D, in
-    c's dtype. fluid: 1 in the fluid cells and 0 in the solid ones, shaped like c with
-    its ghosts filled (the walls' as 1). Returns False if the kernel cannot run."""
+    (nx, ny, nz), which may be the interior of a field with ghosts. scheme: 'central',
+    'upwind' or 'limited'. idz_c, idz_f, rz: 1-D, in c's dtype. fluid: 1 in the fluid
+    cells and 0 in the solid ones, shaped like c with its ghosts filled (the walls' as 1).
+
+    cut: the axis along which the domain is cut into slabs, 0 or 1 (None: the periodic
+    images are in the field itself). The limited scheme then takes the cells two away
+    across the cut from `far`, and their fluid flags from `fluid_far`: shaped like c
+    with two layers along that axis, what lies below the slab and what lies above.
+
+    update, with dt a 0-D tensor of c's dtype on the device: 1 writes c + dt rhs, an Euler
+    step; 2 writes (out + c + dt rhs) / 2, the second half of Heun's step when c is the
+    result of the first and out still holds the start.
+
+    Returns False if the kernel cannot run."""
+    reach = scheme == 'limited' and cut is not None
+    if reach and (far is None or (fluid is not None and fluid_far is None)):
+        return False
     optional = [t for t in (nut, fluid) if t is not None]
+    optional += [t for t in (far, fluid_far) if reach and t is not None]
     if not (available(c, u, v, w, out, *optional) and tuple(out.shape) == (nx, ny, nz)):
+        return False
+    if update and not (torch.is_tensor(dt) and dt.is_cuda and dt.dtype == c.dtype):
         return False
     bj, bk = _tile(c)
     pn, pf = (nut if nut is not None else c), (fluid if fluid is not None else c)
+    pq, pg = (far if reach else c), (fluid_far if reach and fluid is not None else c)
     return _launch(_scalar_rhs_kernel, _grid(nx, ny, nz, bj, bk), c, u, v, w, out, pn, pf,
                    idz_f, idz_c, rz,
                    c.stride(0), c.stride(1), u.stride(0), u.stride(1), v.stride(0), v.stride(1),
                    w.stride(0), w.stride(1), out.stride(0), out.stride(1),
                    pn.stride(0), pn.stride(1), pf.stride(0), pf.stride(1), nx, ny, nz,
-                   _constants((1.0 / dx, 1.0 / dy, alpha, 0.5 / sc_t), c), BJ=bj, BK=bk,
+                   _constants((1.0 / dx, 1.0 / dy, alpha, 0.5 / sc_t), c),
+                   pq, pg, pq.stride(0), pq.stride(1), pg.stride(0), pg.stride(1),
+                   dt if update else c, BJ=bj, BK=bk,
                    SCHEME=('central', 'upwind', 'limited').index(scheme),
-                   HAS_NUT=nut is not None, HAS_SOLID=fluid is not None)
+                   HAS_NUT=nut is not None, HAS_SOLID=fluid is not None,
+                   CUT=cut if reach else -1, UPDATE=update)
+
+
+def buoyancy_(w, half, c, coef, nx, ny, nz) -> bool:
+    """w += coef[0] (half + c[k] + c[k+1]) - coef[1] at the interior w nodes: the
+    buoyancy of a scalar, `half` (nx, ny, nz-1) holding c[k] + c[k+1] of the level
+    before. coef: two numbers on the device, in the fields' dtype. Returns False if the
+    kernel cannot run."""
+    if not (available(w, half, c) and coef.is_cuda and coef.dtype == w.dtype == c.dtype == half.dtype):
+        return False
+    bj, bk = _tile(w)
+    return _launch(_buoyancy_kernel, _grid(nx, ny, nz - 1, bj, bk), w, half, c,
+                   w.stride(0), w.stride(1), half.stride(0), half.stride(1), c.stride(0), c.stride(1),
+                   nx, ny, nz, coef, BJ=bj, BK=bk)
 
 
 def project_(u, v, w, p, dt, nx, ny, nz, dx, dy, idz_c) -> bool:

@@ -24,13 +24,13 @@ domain:
   Lx: 6.283185307179586    # 2*pi
   Ly: 3.141592653589793    # pi
   Lz: 2.0
+  gamma: 2.4       # first cell dz+ = 0.8 on the DNS u_tau
   stretching_type: "symmetric"
 
 flow:
   Re: 6881.75      # Re_b of MKM chan395, integrated from their U+ (17.545 * 392.24)
   Re_tau: 392.24
   U_bulk: 1.0
-  gamma: 2.4       # first cell dz+ = 0.8 on the DNS u_tau
 
 les:
   enabled: true

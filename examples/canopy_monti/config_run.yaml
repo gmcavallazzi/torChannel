@@ -8,6 +8,7 @@ domain:
   Lx: 6.283185307179586
   Ly: 4.71238898038469
   Lz: 1.25
+  gamma: 2.6
   stretching_type: double
   z_transition: 0.25
   gamma_canopy: 2.1
@@ -16,7 +17,6 @@ flow:
   Re: 6000.0
   Re_tau: 1157.0
   U_bulk: 1.0
-  gamma: 2.6
 boundary_conditions:
   top_wall:
     type: neumann

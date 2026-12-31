@@ -263,25 +263,6 @@ the same $\Delta t$. The scheme is self-starting. It supports the plain channel 
 
 **Stability:** the advective limit is $\text{CFL} = \sqrt{3}$.
 
-### 3. Forward Euler (FE)
-
-Simple 1st-order explicit scheme (for testing only).
-
-**Algorithm:**
-
-Explicit step:
-$$\mathbf{u}^* = \mathbf{u}^n + \Delta t \, \text{RHS}^n$$
-
-Projection:
-$$\mathbf{u}^{n+1} = \mathbf{u}^* - \Delta t \nabla \varphi$$
-
-**Disadvantages:**
-- Low accuracy (1st-order)
-- Strict stability limits
-- Not recommended for production runs
-
-**Use case:** Basic testing and code validation only.
-
 ### Adaptive Timestepping
 
 Timestep $\Delta t$ is adjusted to maintain target CFL:

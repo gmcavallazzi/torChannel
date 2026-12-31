@@ -12,6 +12,22 @@ from torchannel import _jit
 # contradicting pyproject, where it lives in the optional [plot] extra. A
 # minimal `pip install -e .` could not even import the solver.
 
+def grid_gamma(config, default=None):
+    """The clustering of the symmetric and bottom grids: `domain.gamma`. `flow.gamma` is
+    where it used to be and is still read; given in both places it is an error, because
+    one of the two would be ignored."""
+    domain, flow = config.get('domain') or {}, config.get('flow') or {}
+    if 'gamma' in domain and 'gamma' in flow:
+        raise ValueError("gamma is given in both domain and flow: keep domain.gamma")
+    if 'gamma' in domain:
+        return domain['gamma']
+    if 'gamma' in flow:
+        return flow['gamma']
+    if default is None:
+        raise KeyError("domain.gamma is required for this stretching type")
+    return default
+
+
 def generate_grid(gamma, nz, Lz, device='cpu', stretching_type='symmetric'):
     """
     Generate stretched grid in z-direction using hyperbolic tangent stretching.

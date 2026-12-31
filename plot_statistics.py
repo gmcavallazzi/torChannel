@@ -32,7 +32,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 
-from torchannel.utils import generate_double_stretched_grid, generate_grid, generate_hybrid_grid
+from torchannel.utils import (generate_double_stretched_grid, generate_grid, generate_hybrid_grid,
+                              grid_gamma)
 
 # LaTeX formatting
 plt.rcParams.update({
@@ -154,7 +155,7 @@ def reconstruct_grid(config, nx, ny, nz):
         z_c = generate_hybrid_grid(grid['nz_uniform'], grid['nz_stretched'],
                                    domain['z_transition'], Lz, domain.get('gamma_stretched', 1.8))[1]
     else:
-        z_c = generate_grid(config['flow'].get('gamma', 0.0), nz, Lz, stretching_type=kind)[1]
+        z_c = generate_grid(grid_gamma(config, default=0.0), nz, Lz, stretching_type=kind)[1]
     kx = 2 * np.pi * np.fft.rfftfreq(nx, d=domain['Lx'] / nx)[1:]       # without the mean
     ky = 2 * np.pi * np.fft.rfftfreq(ny, d=domain['Ly'] / ny)[1:]
     return z_c[1:-1].cpu().numpy(), kx, ky

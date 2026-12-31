@@ -10,7 +10,6 @@ This folder contains tests and benchmarks for the GPU-optimized DNS simulation.
 **Purpose:** Validate the enhanced fused GPU kernels
 
 **What it tests:**
-- `compute_momentum_rhs_fused_v2()` (AB2 scheme)
 - `compute_momentum_rhs_fused_imex()` (IMEX scheme)
 - Compares fused kernels against original separate implementations
 - Checks all three velocity components (u, v, w)
@@ -107,7 +106,6 @@ OPTIMIZATION VERIFICATION REPORT
 ================================================================================
 
 1. FUSED KERNELS (operators.py):
-   ✓ compute_momentum_rhs_fused_v2() exists
    ✓ compute_momentum_rhs_fused_imex() exists
    ...
 

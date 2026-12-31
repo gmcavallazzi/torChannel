@@ -22,12 +22,8 @@ print("OPTIMIZATION VERIFICATION REPORT")
 print("=" * 80)
 
 print("\n1. FUSED KERNELS (operators.py):")
-print("   " + check_file_for_pattern("operators.py", r"def compute_momentum_rhs_fused_v2\(", 
-                                       "compute_momentum_rhs_fused_v2() exists"))
 print("   " + check_file_for_pattern("operators.py", r"def compute_momentum_rhs_fused_imex\(", 
                                        "compute_momentum_rhs_fused_imex() exists"))
-print("   " + check_file_for_pattern("operators.py", r"@torch\.jit\.script\s+def compute_momentum_rhs_fused_v2", 
-                                       "fused_v2 is JIT-compiled"))
 print("   " + check_file_for_pattern("operators.py", r"@torch\.jit\.script\s+def compute_momentum_rhs_fused_imex", 
                                        "fused_imex is JIT-compiled"))
 
@@ -48,8 +44,6 @@ print("   " + check_file_for_pattern("utils.py", r"@torch\.jit\.script\s+def com
                                        "compute_bulk_velocity() is JIT-compiled"))
 
 print("\n4. SOLVER INTEGRATION (solver.py):")
-print("   " + check_file_for_pattern("solver.py", r"compute_momentum_rhs_fused_v2", 
-                                       "AB2 uses fused_v2 kernel"))
 print("   " + check_file_for_pattern("solver.py", r"compute_momentum_rhs_fused_imex", 
                                        "IMEX uses fused_imex kernel"))
 print("   " + check_file_for_pattern("solver.py", r"if self\.device\.type == 'cuda'", 

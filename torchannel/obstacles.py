@@ -32,6 +32,21 @@ Config::
       layout: staggered         # staggered | aligned
       boxes: [[x0, x1, y0, y1, z0, z1], ...]   # type: boxes
       file: city.npy            # type: file. (nx, ny) heights or (nx, ny, nz) mask
+      labels: buildings.npy     # (nx, ny) integers: which building each column is
+      sun: {elevation: 50, azimuth: 120}       # where the sun is, for `surfaces` with `lit`
+
+`labels` names the buildings for whatever treats them one by one (the scalar's
+`surfaces`). Left out, boxes and cubes are numbered from 1 in their order, the
+later of two that overlap having the column, and 0 is open ground; a file has no
+labels of its own. The columns of open ground can carry labels too.
+
+`sun` says where the sun is: `elevation` in degrees above the horizon and `azimuth`
+of the sun as seen from the ground, in degrees from +x towards +y (or `direction:
+[x, y, z]`, towards it). The cells that see it are found once (`surfaces.sunlit`),
+on the whole domain, shadows crossing the cuts between processes; the sides of the
+domain let the sun through, or with `periodic: true` the buildings repeat. Nothing
+changes in the flow: it is there for the scalar's `surfaces`, whose entries can
+select the faces in the sun or out of it.
 """
 
 import math
@@ -83,11 +98,12 @@ class Obstacles:
     PAD = 2     # cells beyond a slab that its node tables depend on
 
     def __init__(self, cfg, nx, ny, nz, Lx, Ly, Lz, z_f, z_c, dz_c, dz_f,
-                 top_wall_bc_type, dtype=torch.float64, slabs=None):
+                 top_wall_bc_type, dtype=torch.float64, slabs=None, shade=None):
         """nx, ny, Lx, Ly are those of the whole domain. With `slabs` on several
         processes the mask is built for the whole domain and this object then keeps
         its slab: afterwards nx, ny and every table are the slab's, and the numbers
-        that describe the geometry (volumes, densities, h_max) the domain's."""
+        that describe the geometry (volumes, densities, h_max) the domain's. shade:
+        cells of the whole domain that stop the sun without being solid (Vegetation)."""
         self.nx, self.ny, self.nz = nx, ny, nz
         self.Lx, self.Ly, self.Lz = Lx, Ly, Lz
         self.dx, self.dy = Lx / nx, Ly / ny
@@ -99,9 +115,21 @@ class Obstacles:
         if self.n_iter < 1:
             raise ValueError("obstacles.n_iter must be >= 1")
 
+        self.labels = None                                   # (nx, ny) of the whole domain
         self.solid, nominal = self._build_mask(cfg)          # (nx, ny, nz) bool
+        if cfg.get("labels") is not None:
+            self.labels = self._labels_from_file(cfg["labels"])
         if not self.solid.any():
             raise ValueError("obstacles are enabled but no grid cell is solid")
+        self.sun = None             # (the unit vector towards the sun, the cells that see it), for `surfaces`
+        if cfg.get("sun"):
+            from torchannel.surfaces import sun_direction, sunlit
+            towards = sun_direction(cfg["sun"])
+            opaque = self.solid if shade is None else self.solid | shade.to(self.solid.device)     # crowns of trees too
+            lit = sunlit(opaque, self.dx, self.dy, z_f, towards, bool(cfg["sun"].get("periodic", False)))
+            if slabs is not None and slabs.size > 1:        # a shadow crosses the cuts: found on the whole, then cut
+                lit = slabs.of_cells(lit, (nx, ny)[slabs.axis])
+            self.sun = (towards, lit.cpu())
         if self.solid.all(dim=2).all():
             raise ValueError("obstacles fill the whole domain")
 
@@ -113,6 +141,7 @@ class Obstacles:
         self._report(nominal)
 
         ghosted = lambda m: torch.cat([m[-1:], m, m[:1]], dim=0)        # periodic, one layer
+        self.solid_far = None           # on slabs: the cells two beyond the cut, below and above
         if slabs is None or slabs.size == 1:
             self.solid_ghosted = ghosted(ghosted(s).transpose(0, 1)).transpose(0, 1).contiguous()
             self._build_nodes()
@@ -123,6 +152,8 @@ class Obstacles:
         near = slabs.of_cells(s, n, pad=1).transpose(0, 1 - a)          # the uncut axis first
         self.solid_ghosted = ghosted(near).transpose(0, 1 - a).contiguous()
         self.solid = slabs.of_cells(s, n, pad=pad)
+        ends = torch.tensor([0, self.solid.shape[a] - 1], device=s.device)
+        self.solid_far = self.solid.index_select(a, ends)       # (2, ny, nz) for a cut along x
         self._build_nodes()
         inner = lambda t: t.narrow(a, pad, t.shape[a] - 2 * pad).contiguous()
         self.solid, self.solid_u, self.solid_v, self.solid_w, self.fric_u = (
@@ -148,8 +179,9 @@ class Obstacles:
         yc = (torch.arange(self.ny, dtype=torch.float64, device=dev) + 0.5) * self.dy
         zc = self.z_c[1:-1]
         solid = torch.zeros(self.nx, self.ny, self.nz, dtype=torch.bool, device=dev)
+        self.labels = torch.zeros(self.nx, self.ny, dtype=torch.long)
         volume = 0.0
-        for x0, x1, y0, y1, z0, z1 in boxes:
+        for n, (x0, x1, y0, y1, z0, z1) in enumerate(boxes):
             if not (x1 > x0 and y1 > y0 and z1 > z0):
                 raise ValueError(f"degenerate obstacle box {[x0, x1, y0, y1, z0, z1]}")
             # Distance from the low face modulo the period, so a box may straddle
@@ -158,6 +190,8 @@ class Obstacles:
             iy = torch.remainder(yc - y0, self.Ly) < (y1 - y0)
             iz = (zc > z0) & (zc < z1)
             solid |= ix[:, None, None] & iy[None, :, None] & iz[None, None, :]
+            if iz.any():
+                self.labels[(ix[:, None] & iy[None, :]).cpu()] = n + 1
             volume += (x1 - x0) * (y1 - y0) * (z1 - z0)
         return solid, volume
 
@@ -191,6 +225,15 @@ class Obstacles:
             return torch.as_tensor(a.astype(bool), device=self.device)
         raise ValueError(f"{path}: shape {a.shape} is neither {(self.nx, self.ny)} "
                          f"(heights) nor {(self.nx, self.ny, self.nz)} (cell mask)")
+
+    def _labels_from_file(self, path):
+        a = np.load(path)
+        if not isinstance(a, np.ndarray):          # .npz
+            a = a[a.files[0]]
+        if a.shape != (self.nx, self.ny) or not np.issubdtype(a.dtype, np.integer):
+            raise ValueError(f"{path}: obstacles.labels must be integers of shape "
+                             f"{(self.nx, self.ny)}, not {a.dtype} {a.shape}")
+        return torch.as_tensor(a.astype(np.int64))
 
     def _build_nodes(self):
         s = self.solid

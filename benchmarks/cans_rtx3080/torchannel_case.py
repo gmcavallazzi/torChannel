@@ -28,7 +28,9 @@ def build(case, precision):
         c = yaml.safe_load(f)
     c["grid"].update(zip(("nx", "ny", "nz"), case["grid"]))
     c["domain"].update(zip(("Lx", "Ly", "Lz"), case["box"]))
-    c["flow"].update(Re=case["Re"], Re_tau=case["Re_tau"], gamma=case["gamma"])
+    c["flow"].update(Re=case["Re"], Re_tau=case["Re_tau"])
+    c["flow"].pop("gamma", None)                    # where it used to be
+    c["domain"]["gamma"] = case["gamma"]
     seed = speedtest.fetch_seeds.SEEDS[case["seed"]][0]
     c["initialization"] = {"type": "interpolate", "field_file": os.path.join(ROOT, "seeds", seed)}
     c["time"]["scheme"] = "RK3"

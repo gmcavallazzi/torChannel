@@ -88,7 +88,6 @@ torchannel-run <config.yaml>        # or: python main.py <config.yaml>
 - `run_simulation()`: Main time loop
 - `step_imex()`: AB2 + Crank-Nicolson time step (`time.scheme: AB2`)
 - `step_rk3()`: RK3 + Crank-Nicolson time step (`time.scheme: RK3`)
-- `step_forward_euler()`: Forward Euler time step
 
 **Time Loop Structure**:
 ```python

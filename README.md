@@ -117,7 +117,7 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 | Geometry | Plane channel, optionally with grid-aligned solid obstacles (cubes, boxes, height maps). Periodic in x and y; walls in z |
 | Turbulence | DNS by default; wall-resolved LES with WALE, Vreman, Smagorinsky (undamped, a baseline) or a user-supplied (e.g. neural) eddy viscosity — see [`docs/LES_AND_OBSTACLES.md`](docs/LES_AND_OBSTACLES.md) |
 | Boundary conditions | Bottom wall always no-slip. Top wall `dirichlet` (closed channel) or `neumann` (free-slip/symmetry — open channel) |
-| Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time; `FE` for testing. Obstacles, canopy and control need `AB2` |
+| Time integration | `AB2` (default) or low-storage `RK3` for advection + xy-diffusion, both with Crank–Nicolson z-diffusion and second order in time. Obstacles, canopy, scalars, vegetation and control need `AB2` |
 | Pressure | FFT in x,y + Thomas in z, with modified wavenumbers; a dense direct solver for small cases. The pressure is accumulated (incremental projection) |
 | Grids | Uniform in x,y. In z: `uniform`, `symmetric`, `bottom`, `hybrid`, or `double` (tanh clustering at a bed and at canopy tips) |
 | Forcing | Constant flow rate (imposed exactly each step), or constant pressure gradient via `flow.pressure_gradient` |
@@ -129,9 +129,11 @@ Being explicit, so you can tell in one minute whether it fits your problem.
 
 **Not supported.** Backpropagation *through* the solver (in-place ops, CUDA-graph
 capture and preallocated buffers all fight autograd — the control environment is
-for gradient-free methods). Scalar transport is at its first steps: a scalar with or
-without buoyancy, in the plain channel or around obstacles, DNS or LES
-([`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md#scalar)). No
+for gradient-free methods). Scalar transport is young: one or several scalars with or
+without buoyancy, in the plain channel or around obstacles, DNS or LES, with a value, a
+flux or an exchange coefficient on each surface of each building
+([`docs/CONFIG_GUIDE.md`](docs/CONFIG_GUIDE.md#scalar)); no radiation or heat storage in
+the walls, and no wall model for the heat either. No
 wall model — LES is wall-resolved, so the near-wall resolution burden is yours. No inflow/outflow or
 streamwise development.
 No flexible or moving immersed bodies. Several GPUs are for memory, not for speed: one
@@ -323,6 +325,8 @@ torchannel/          the package
   canopy.py            RKPM rigid-canopy IBM
   les.py               subgrid models (WALE, Vreman, Smagorinsky, custom)
   obstacles.py         grid-aligned solids, obstacle_stats.py their 3-D statistics
+  scalar.py            scalars carried by the flow, with or without buoyancy
+  surfaces.py          what a scalar exchanges with building faces and the ground
   control.py           steppable control environment
   utils.py             grids, divergence, field I/O
   data/reference/      digitised reference DNS profiles
